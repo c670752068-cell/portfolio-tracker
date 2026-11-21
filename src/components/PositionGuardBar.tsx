@@ -10,7 +10,8 @@ export function PositionGuardBar({ guard, displayCurrency, rates }: {
   rates: ExchangeRates;
 }) {
   const money = (value: number) => formatDisplayMoney(value, displayCurrency, rates);
-  const warn = guard.overPct !== null || guard.tqqqBlocked || guard.options.total.overLimit || guard.options.tqqq.overLimit;
+  // 闸门模式下「关着但还拿着 TQQQ」不算超标（规则管的是开新仓），只标那一行，不把整条染红
+  const warn = guard.overPct !== null || (guard.tqqqBlocked && guard.tqqqRule !== 'gate') || guard.options.total.overLimit || guard.options.tqqq.overLimit;
   // 没超写还剩多少美金，超了写超出多少
   const room = (line: OptionBudgetLine) => (line.overLimit ? `超出 ${money(line.overByValue)}` : `还剩 ${money(line.remainingValue)}`);
   // 现值比成本低时写出来：额度按成本占着，不是没看到亏损
@@ -53,7 +54,9 @@ export function PositionGuardBar({ guard, displayCurrency, rates }: {
       </p>
       {guard.tqqqBlocked && (
         <p className="text-loss">
-          未到 SPY -5% 不允许持有 TQQQ：正股 {money(guard.tqqqShares)} · 期权 {money(guard.tqqqOptions)}
+          {guard.tqqqRule === 'gate'
+            ? `TQQQ 闸门关闭：不能再加（现有正股 ${money(guard.tqqqShares)} · 期权 ${money(guard.tqqqOptions)}）`
+            : `未到 SPY -5% 不允许持有 TQQQ：正股 ${money(guard.tqqqShares)} · 期权 ${money(guard.tqqqOptions)}`}
         </p>
       )}
     </div>

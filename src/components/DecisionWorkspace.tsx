@@ -15,6 +15,7 @@ import { pePosition, smaIndicators } from '../decisionIndicators';
 import { useDecisionTechnicals } from '../useDecisionTechnicals';
 import { PePositionView, SmaPositionView } from './DecisionIndicatorViews';
 import { decisionAction } from '../decisionAction';
+import { applyTqqqGate, useTqqqGate } from '../tqqqGate';
 import { DecisionAnswerPanel } from './DecisionAnswerPanel';
 import { drawdownDisplay } from '../drawdownDisplay';
 import './DecisionWorkspace.css';
@@ -146,13 +147,15 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
   const displayedRows = expanded ? visible : visible.slice(0, 6);
   const technicalKey = [...new Set([selected, ...displayedRows.map(item => item.symbol)])].join(',');
   const technicals = useDecisionTechnicals(technicalKey, snapshot.generated_at, refreshKey);
+  const tqqqGate = useTqqqGate();
   const indicators = useMemo(() => Object.fromEntries([...new Set([...symbols, selected])].map(symbol => [symbol, {
     sma: smaIndicators(technicals[symbol]?.result?.dashboard ?? snapshot.symbols[symbol]?.ma_slope?.dashboard),
     pe: pePosition(symbol, snapshot.pe_history, snapshot.index_etf_valuation),
   }])), [symbols, selected, technicals, snapshot]);
   const selectedSma = indicators[selected]?.sma ?? smaIndicators();
-  const actions = Object.fromEntries(symbols.map(symbol => [symbol, decisionAction(snapshot, symbol, held.has(symbol), indicators[symbol]?.sma, now)]));
-  const selectedAction = actions[selected] ?? decisionAction(snapshot, selected, held.has(selected), selectedSma, now);
+  // TQQQ 的标签由开仓闸门说了算（关着就是「禁止开仓」），其他标的不受影响
+  const actions = Object.fromEntries(symbols.map(symbol => [symbol, applyTqqqGate(decisionAction(snapshot, symbol, held.has(symbol), indicators[symbol]?.sma, now), symbol, tqqqGate)]));
+  const selectedAction = actions[selected] ?? applyTqqqGate(decisionAction(snapshot, selected, held.has(selected), selectedSma, now), selected, tqqqGate);
   const row = getRow(selected);
   const selectedDashboard = dashboard?.symbol === selected ? dashboard : null;
   const points = selectedDashboard?.dashboard.series ?? [];

@@ -56,6 +56,8 @@ export async function runRealtimeTick({
   indexItems = [],
   // 持仓今日预估盈亏，用来判「持仓整体浮亏」
   portfolioLoss = null,
+  // TQQQ 开仓闸门一句话状态（tqqq-gate.mjs 的 tqqqGateNote）
+  tqqqGateNote = null,
 }) {
   // 去重用「美东交易日」，不是日历日期：周六重新开一天，不该把周五记过的再记一遍。
   const day = tradingDate(now);
@@ -148,6 +150,15 @@ export async function runRealtimeTick({
   alerts.push(...futuresDropAlerts({ items: indexItems, session, firedKeys, day }));
   // 持仓整体浮亏
   if (portfolioLoss) alerts.push(...portfolioLossAlerts({ loss: portfolioLoss, session, firedKeys, day }));
+
+  // QQQ 回撤、QQQ/VIX 共振和 TQQQ 自己的提醒，最容易让人「看到跌了就手痒抄底」：
+  // 后面统一附上闸门状态，看到跌幅的同时看到能不能开仓。
+  if (tqqqGateNote) {
+    for (const alert of alerts) {
+      const qqqDip = alert.symbol === 'QQQ' && (alert.category === 'drawdown' || alert.kind === 'resonance');
+      if (qqqDip || alert.symbol === 'TQQQ') alert.text = `${alert.text} · ${tqqqGateNote}`;
+    }
+  }
 
   const quietQueue = [];
   const dryRunPushes = [];

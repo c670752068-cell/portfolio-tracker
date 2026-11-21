@@ -35,6 +35,15 @@ describe('实时监控的一次轮询', () => {
     expect(result.store.alerts.every((item) => item.pushed === false)).toBe(true);
   });
 
+  it('QQQ 回撤和共振后面附上 TQQQ 闸门状态，VIX 提醒不附', async () => {
+    const note = 'TQQQ 闸门：关（VIX 收盘未到）· 不开仓';
+    const result = await runRealtimeTick({ ...base, store: emptyAlertLog(), dispatch: vi.fn(), tqqqGateNote: note });
+    const qqq = result.alerts.filter((item) => item.symbol === 'QQQ');
+    expect(qqq.length).toBeGreaterThan(0);
+    expect(qqq.every((item) => item.text.endsWith(` · ${note}`))).toBe(true);
+    expect(result.alerts.filter((item) => item.symbol === 'VIX').every((item) => !item.text.includes('闸门'))).toBe(true);
+  });
+
   it('同一轮再跑一次不会重复写', async () => {
     const first = await runRealtimeTick({ ...base, store: emptyAlertLog(), dispatch: vi.fn() });
     const second = await runRealtimeTick({ ...base, store: first.store, dispatch: vi.fn() });

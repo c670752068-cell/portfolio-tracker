@@ -26,7 +26,10 @@ export interface PositionGuard {
   overPct: number | null;
   overValue: number | null;
   signals: CapSignals;
+  /** 不该加 TQQQ 却持有：传了闸门就看闸门（关着且持有），没传沿用旧的 SPY -5% 规则。 */
   tqqqBlocked: boolean;
+  /** 这次判断用的是不是开仓闸门（决定提示文案）。 */
+  tqqqRule?: 'gate' | 'spy5';
   tqqqShares: number;
   tqqqOptions: number;
   /** 期权额度（和总览一样，按买入成本算）：总共 5%，其中 TQQQ 期权 3%；没超看还剩多少，超了看超出多少。 */
@@ -54,6 +57,8 @@ export function capSignalsFrom(snapshot: QuantAnalysisSnapshot | null, panic: Pa
 
 export function positionGuard(
   metrics: PortfolioMetrics | null, spyDrawdownPct: number | null, signals: CapSignals,
+  // TQQQ 开仓闸门是否打开（tqqqGate.ts）；null = 取不到，按关闭处理；不传 = 旧规则
+  tqqqGateOpen?: boolean | null,
 ): PositionGuard | null {
   if (!metrics || !(metrics.totalValue > 0)) return null;
   const positionPct = (1 - metrics.liquidityValue / metrics.totalValue) * 100;
@@ -70,7 +75,10 @@ export function positionGuard(
     overPct: over > 0 ? over : null,
     overValue: over > 0 ? metrics.totalValue * over / 100 : null,
     signals,
-    tqqqBlocked: spyDrawdownPct !== null && spyDrawdownPct > -TQQQ_MIN_SPY_DEPTH && tqqqShares + tqqqOptions > 0,
+    tqqqBlocked: tqqqGateOpen !== undefined
+      ? tqqqGateOpen !== true && tqqqShares + tqqqOptions > 0
+      : spyDrawdownPct !== null && spyDrawdownPct > -TQQQ_MIN_SPY_DEPTH && tqqqShares + tqqqOptions > 0,
+    tqqqRule: tqqqGateOpen !== undefined ? 'gate' : 'spy5',
     tqqqShares,
     tqqqOptions,
     options: { total: budget.total, tqqq: budget.tqqq },

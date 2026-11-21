@@ -79,6 +79,10 @@ export function getServerVolatilityUrl(): string {
   return apiUrl('/api/portfolio/volatility');
 }
 
+export function getServerTqqqGateUrl(): string {
+  return apiUrl('/api/portfolio/tqqq-gate');
+}
+
 export function getServerDecisionLogUrl(): string {
   return apiUrl('/api/portfolio/decision-log');
 }

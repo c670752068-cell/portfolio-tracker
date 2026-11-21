@@ -134,3 +134,11 @@ describe('卡片上的徽章', () => {
     expect(positionBadge(null)).toBeNull();
   });
 });
+
+describe('TQQQ 改用开仓闸门判断', () => {
+  it('闸门关着（或取不到）且持有 TQQQ → 标出来；闸门开着不标', () => {
+    expect(positionGuard(metrics(), -20, OPEN, false)).toMatchObject({ tqqqBlocked: true, tqqqRule: 'gate' });
+    expect(positionGuard(metrics(), -20, OPEN, null)!.tqqqBlocked).toBe(true);
+    expect(positionGuard(metrics(), -1, OPEN, true)!.tqqqBlocked).toBe(false);
+  });
+});

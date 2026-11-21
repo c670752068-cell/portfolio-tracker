@@ -39,6 +39,7 @@ import {
   cnnFromAlerts, cnnScoreFrom, importantTodayCount, parseStatusQuotes, peakDistances, quoteTimeOf, statusCards,
   type PeakDistance, type StatusCard, type StatusQuotes,
 } from '../marketStatusBar';
+import { gateIsOpen, useTqqqGate } from '../tqqqGate';
 import type { ClosePoint } from '../twr';
 import type { DisplayCurrency, ExchangeRates, PortfolioMetrics, QuantAnalysisSnapshot } from '../types';
 
@@ -829,9 +830,11 @@ export function JournalPage({ displayCurrency, rates, snapshot = null, metrics =
     series: { SPY: series.spy, DIA: series.dia, QQQ: series.qqq },
   }), [quotes, series.spy, series.dia, series.qqq]);
   const spyDrawdown = peaks.find((item) => item.key === 'SPY')?.drawdownPct ?? null;
+  const tqqqGate = useTqqqGate();
+  const tqqqOpen = tqqqGate === null ? null : gateIsOpen(tqqqGate);
   const guard = useMemo(
-    () => buildPositionGuard(metrics, spyDrawdown, capSignalsFrom(snapshot, panicDrop)),
-    [metrics, spyDrawdown, snapshot, panicDrop],
+    () => buildPositionGuard(metrics, spyDrawdown, capSignalsFrom(snapshot, panicDrop), tqqqOpen),
+    [metrics, spyDrawdown, snapshot, panicDrop, tqqqOpen],
   );
 
   // 「我据此下单了」：在决策日志里占一行草稿，关联这条提醒，数量价格留给用户补。

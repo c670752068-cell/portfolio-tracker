@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { TqqqGateBanner } from './components/TqqqGateBanner';
+import { useTqqqGate } from './tqqqGate';
 import { AllocationChart } from './components/AllocationChart';
 import { AlertRulesPanel } from './components/AlertRulesPanel';
 import { BehaviorMirrorCard } from './components/BehaviorMirrorCard';
@@ -141,6 +143,8 @@ export default function App() {
   const [oneTapCooldownSeconds, setOneTapCooldownSeconds] = useState(0);
   const [lastImport, setLastImport] = useState<ImportNotice | null>(null);
   const [tab, setTab] = useState<Tab>('dashboard');
+  // TQQQ 开仓闸门（服务器算，60 秒刷新一次）
+  const tqqqGate = useTqqqGate();
   const [decisionSymbol, setDecisionSymbol] = useState<string | undefined>();
   const [sellFamily, setSellFamily] = useState('NVDA');
   const [, setValuationEditorDirty] = useState(false);
@@ -561,7 +565,8 @@ export default function App() {
     setTab(next);
   }
 
-  const tabIndex = ['dashboard', 'rotation', 'valuation', 'calculator', 'journal', 'settings'].indexOf(tab);
+  // 「卖出」「设置」两个页先隐藏（2026-11-21 用户要求：只留总览、板块轮动、决策、日志），代码保留
+  const tabIndex = ['dashboard', 'rotation', 'valuation', 'journal'].indexOf(tab);
   const headerSyncBusy = quoteStatus.loading
     || quantStatus.loading
     || quantAnalysisStatus.loading
@@ -640,19 +645,17 @@ export default function App() {
         <div className="flex w-full items-center gap-2 xl:w-auto">
           <NotificationCenter snapshot={quantAnalysis} />
           <nav
-            className="relative grid w-full grid-cols-6 rounded-xl bg-surface-raised/80 p-0.5 text-[11px] shadow-sm ring-1 ring-neutral/20 backdrop-blur-xl sm:rounded-2xl sm:p-1 sm:text-sm xl:w-[26rem]"
+            className="relative grid w-full grid-cols-4 rounded-xl bg-surface-raised/80 p-0.5 text-[11px] shadow-sm ring-1 ring-neutral/20 backdrop-blur-xl sm:rounded-2xl sm:p-1 sm:text-sm xl:w-[26rem]"
           >
             <span
               aria-hidden="true"
-              className="tab-pill absolute bottom-0.5 left-0.5 top-0.5 w-[calc((100%_-_0.25rem)/6)] rounded-[0.65rem] bg-buy shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] sm:bottom-1 sm:left-1 sm:top-1 sm:w-[calc((100%_-_0.5rem)/6)] sm:rounded-xl"
-              style={{ transform: `translateX(${tabIndex * 100}%)` }}
+              className="tab-pill absolute bottom-0.5 left-0.5 top-0.5 w-[calc((100%_-_0.25rem)/4)] rounded-[0.65rem] bg-buy shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] sm:bottom-1 sm:left-1 sm:top-1 sm:w-[calc((100%_-_0.5rem)/4)] sm:rounded-xl"
+              style={{ transform: `translateX(${Math.max(tabIndex, 0) * 100}%)`, opacity: tabIndex < 0 ? 0 : 1 }}
             />
             <TabBtn label="总览" active={tab === 'dashboard'} onClick={() => changeTab('dashboard')} />
             <TabBtn label="板块轮动" active={tab === 'rotation'} onClick={() => changeTab('rotation')} />
             <TabBtn label="决策" active={tab === 'valuation'} onClick={() => changeTab('valuation')} />
-            <TabBtn label="卖出" active={tab === 'calculator'} onClick={() => changeTab('calculator')} />
             <TabBtn label="日志" active={tab === 'journal'} onClick={() => changeTab('journal')} />
-            <TabBtn label="设置" active={tab === 'settings'} onClick={() => changeTab('settings')} />
           </nav>
         </div>
       </header>
@@ -667,6 +670,7 @@ export default function App() {
       )}
       {tab === 'dashboard' && privateDataState === 'ready' && (
         <section className="space-y-3 md:space-y-5">
+          <TqqqGateBanner gate={tqqqGate} metrics={metrics} displayCurrency={settings.displayCurrency} rates={rates} />
           <MarketIndicators snapshot={quantAnalysis} positionBadge={capBadge} />
           {latestAlert && (
             <div className="rounded-2xl border border-trim/40 border-l-4 border-l-trim bg-trim/10 p-4 text-sm leading-relaxed text-ink-primary">

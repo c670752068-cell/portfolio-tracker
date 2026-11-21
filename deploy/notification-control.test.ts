@@ -312,3 +312,24 @@ describe('推送失败可以重试，不会被永久挡掉', () => {
     expect(h.send).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('TQQQ 闸门推送', () => {
+  const at = '2026-11-21T03:00:00.000Z'; // 北京 11:00
+  const event = { category: 'tqqqGate', createdAt: at };
+
+  it('总开关关着、类别全关也照推', () => {
+    const settings = { ...defaultNotificationSettings(), enabled: false,
+      events: { trade: false, valuation: false, risk: false, data: false, system: false } };
+    expect(notificationPermission(settings, event, new Date(at))).toBeNull();
+  });
+
+  it('免打扰时段也照推（开闸通常在北京时间清晨收盘确认）', () => {
+    const quiet = { ...defaultNotificationSettings(), quietHours: { enabled: true, start: '00:00', end: '23:59', timeZone: 'Asia/Shanghai' } };
+    expect(notificationPermission(quiet, event, new Date(at))).toBeNull();
+  });
+
+  it('只有 tqqqGate 设成 false 才不推；过期的不补发', () => {
+    expect(notificationPermission({ ...defaultNotificationSettings(), tqqqGate: false }, event, new Date(at))).toBe('tqqq_gate_disabled');
+    expect(notificationPermission(defaultNotificationSettings(), event, new Date(Date.parse(at) + 10 * 60_000))).toBe('expired');
+  });
+});

@@ -141,6 +141,18 @@ export function notificationCategory(category = 'system', key = '') {
 // 不再卡「太旧」和「定时窗口已过」这两条时间限制（否则按 1/5/15 分钟重试必然全被挡），
 // 但总开关、免打扰、类别开关、允许时段这些仍然照常生效。
 export function notificationPermission(settings, event, now = new Date(), { retry = false } = {}) {
+  // TQQQ 开仓闸门（2026-11-21 用户要求）：开闸、关闸、放开下一批、闸门关着却加仓——必须推到手机。
+  // 「设置」页已隐藏，所以不受总开关、免打扰、类别开关限制，只认自己的 tqqqGate 开关（缺省为开）。
+  // 这类事件一年也就几条，不会刷屏。
+  if (event.category === 'tqqqGate') {
+    if (settings.tqqqGate === false) return 'tqqq_gate_disabled';
+    if (event.createdAt) {
+      const created = Date.parse(event.createdAt);
+      if (!Number.isFinite(created) || created > +now + 30_000) return 'expired';
+      if (!retry && +now - created > 120_000) return 'expired';
+    }
+    return null;
+  }
   if (!settings.enabled) return 'disabled';
   if (inQuietHours(settings, now)) return 'quiet_hours';
   if (event.legacySchedule) return 'legacy_schedule_replaced';

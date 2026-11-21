@@ -28,7 +28,7 @@ import {
 import { createRefreshRequestRoute } from './refresh-request-route.mjs';
 import { deliverQuantDecisionAlerts } from './quant-decision-alerts.mjs';
 import { createNotificationControl, inQuietHours, scheduleDue, zonedParts } from './notification-control.mjs';
-import { classifyMarketSession, etCloseInstant } from './market-session.mjs';
+import { classifyMarketSession, etCloseInstant, tradingDate } from './market-session.mjs';
 import { buildYahooChartUrl, parseYahooChartQuote } from './yahoo-quote.mjs';
 import { createLastGoodCache } from './last-good-cache.mjs';
 import { estimatePositionValues } from './position-estimate.mjs';
@@ -74,6 +74,7 @@ import { createPanicCache, createPanicRoute, panicDailyUrl, parseDailyCloses } f
 import { createOvernightQuoteStore, createOvernightQuotesRoute } from './overnight-quotes.mjs';
 import { feedOutageReading, markQuoteFreshness, pickOvernightQuote } from './quote-freshness.mjs';
 import { portfolioDayLoss } from './portfolio-loss.mjs';
+import { evaluateTqqqGate, tqqqGateEvents, tqqqGateNote, tqqqHoldings } from './tqqq-gate.mjs';
 import { buildDataSourceStatus, opendReadingForAlerts } from './data-sources.mjs';
 import { makeOpendProbe } from './opend-probe.mjs';
 import { createSectorRotationRoute } from './sector-rotation.mjs';
@@ -1001,6 +1002,65 @@ async function closedDailySeries(symbol) {
     .map((point) => ({ date: point.date, close: point.close }));
 }
 
+// ── TQQQ 开仓闸门（规则见 tqqq-gate.mjs）──
+// SPY、VIX 都用完整收盘日线（和趋势图同一份 5 年缓存，没收完的那根不算）；
+// 盘中报价只用来提示「盘中已满足、等收盘确认」，不改变闸门。
+async function loadTqqqGate(live = null) {
+  const [spy, vix] = await Promise.all([closedDailySeries('SPY'), closedDailySeries('^VIX')]);
+  return evaluateTqqqGate({ spy, vix, live });
+}
+
+// 网页读的只读接口：优先给实时监控这一轮算好的（含盘中预览），没有就现算一次。
+async function handleTqqqGateRoute(url, req, res) {
+  if (url.pathname !== '/api/portfolio/tqqq-gate') return false;
+  if (req.method !== 'GET') {
+    sendJson(res, 405, { error: { code: 'method_not_allowed', message: 'TQQQ 闸门只读' } });
+    return true;
+  }
+  try {
+    const fresh = REALTIME_STATE.tqqqGate && +new Date() - REALTIME_STATE.tqqqGateAt < 20 * 60_000;
+    sendJson(res, 200, { gate: fresh ? REALTIME_STATE.tqqqGate : await loadTqqqGate() });
+  } catch (error) {
+    sendJson(res, 200, { gate: { state: 'unknown', reason: error instanceof Error ? error.message : '闸门计算失败' } });
+  }
+  return true;
+}
+
+// 开闸 / 关闸 / 放开下一批 / 盘中满足等收盘 / 闸门关着却加仓 / 超上限：推手机并写进提醒日志。
+// 状态存在提醒日志的 states.tqqqGate，重启后接着比，第一次运行只记状态不推送。
+async function runTqqqGateAlerts({ gate, holdings, session, now }) {
+  const store = await readAlertLog(PORTFOLIO_ALERTS_ROOT);
+  const previous = store.states?.tqqqGate && typeof store.states.tqqqGate === 'object' ? store.states.tqqqGate : {};
+  const { events, state } = tqqqGateEvents({ gate, holdings, state: previous, session, day: tradingDate(now) });
+  const entries = [];
+  for (const [index, event] of events.entries()) {
+    // 走统一出口；这里自己写一行更具体的日志（类别、标的、全文），所以关掉它的通用日志
+    const result = await dispatchAndLogAlert({
+      key: event.dedupe_key,
+      dedupeKey: event.dedupe_key,
+      category: 'tqqqGate',
+      title: 'TQQQ 闸门',
+      body: [event.text, event.detail].filter(Boolean).join('\n'),
+      createdAt: new Date(+now + index).toISOString(),
+      presentation: { group: 'tqqq-gate', level: event.level === 'important' ? 'timeSensitive' : 'active' },
+    }, {}, { log: false });
+    entries.push({
+      dedupe_key: event.dedupe_key,
+      category: 'position',
+      symbol: 'TQQQ',
+      icon: event.text.slice(0, 2).trim(),
+      text: [event.text, event.detail].filter(Boolean).join('\n'),
+      pushed: result?.status === 'sent',
+      push_state: result?.status === 'sent' ? 'sent' : result?.reason || result?.status || 'not_pushed',
+      session,
+      indicators: { level: event.level === 'important' ? 1 : 2 },
+      occurred_at: now.toISOString(),
+    });
+  }
+  const withState = { ...store, states: { ...(store.states || {}), tqqqGate: state } };
+  await writeAlertLog(PORTFOLIO_ALERTS_ROOT, entries.length ? appendAlerts(withState, entries, now) : withState);
+}
+
 // 每天收盘审查之后算一次提醒效果：每条提醒之后第 1 / 5 / 20 个交易日的涨跌，
 // 以及同期 QQQ。只读行情，不碰阈值，也不发通知；结果存盘，网页只读。
 const ALERT_OUTCOME_SYMBOL_LIMIT = 60;
@@ -1380,6 +1440,7 @@ const server = createServer(async (req, res) => {
   if (await handleAlertOutcomesRoute(url, req, res)) return;
   if (await handleIndexQuotesRoute(url, req, res)) return;
   if (await handleVolatilityRoute(url, req, res)) return;
+  if (await handleTqqqGateRoute(url, req, res)) return;
   if (await handlePanicRoute(url, req, res)) return;
   if (await handleOvernightQuotesRoute(url, req, res)) return;
   if (await handleDataSourcesRoute(url, req, res)) return;
@@ -1414,7 +1475,7 @@ server.listen(PORT, HOST, () => {
 
 // 实时监控：盘中 1 分钟、盘前盘后 2 分钟、夜盘 5 分钟，休市 15 分钟。
 // 新提醒默认只写日志不推送（开关在设置里，默认全关）。
-const REALTIME_STATE = { lastTickAt: 0, lastCnn: null, quietQueue: [], wasQuiet: false, running: false, lastQuoteOkAt: null, outageSince: null, dashboardCursor: 0 };
+const REALTIME_STATE = { lastTickAt: 0, lastCnn: null, quietQueue: [], wasQuiet: false, running: false, lastQuoteOkAt: null, outageSince: null, dashboardCursor: 0, tqqqGate: null, tqqqGateAt: 0 };
 // 一轮只刷这么多个标的的日线，避免把行情源打爆；24 个标的约 6 分钟轮一遍。
 const REALTIME_DASHBOARD_PER_TICK = 4;
 const REALTIME_TICK_MS = 30 * 1000;
@@ -1436,8 +1497,9 @@ async function runRealtimeMonitorCycle() {
     try {
       snapshot = JSON.parse(await readFile(join(PORTFOLIO_ANALYSIS_ROOT, 'latest.json'), 'utf8'));
     } catch { snapshot = null; }
-    const positions = await readFile(join(PORTFOLIO_POSITIONS_ROOT, 'latest.json'), 'utf8')
-      .then((raw) => JSON.parse(raw)?.payload?.positions || []).catch(() => []);
+    const positionsPayload = await readFile(join(PORTFOLIO_POSITIONS_ROOT, 'latest.json'), 'utf8')
+      .then((raw) => JSON.parse(raw)?.payload || null).catch(() => null);
+    const positions = Array.isArray(positionsPayload?.positions) ? positionsPayload.positions : [];
     const held = [...new Set(positions
       .filter((item) => item?.asset_type !== 'option')
       .map((item) => String(item?.symbol || '').toUpperCase().replace(/^US\./, ''))
@@ -1571,6 +1633,21 @@ async function runRealtimeMonitorCycle() {
       nav: alertNumber(snapshot?.ammo_overview?.nav_usd),
     });
 
+    // TQQQ 闸门：常规时段带上 VIX、SPY 盘中价做「等收盘」预览
+    let tqqqGate = null;
+    try {
+      let live = null;
+      if (session === 'regular' && quotes.VIX && quotes.VIX.stale !== true) {
+        const spyQuote = quotes.SPY ?? await fetchSessionQuote('SPY', session, now).catch(() => null);
+        if (spyQuote && spyQuote.stale !== true) live = { vix: quotes.VIX.price, spy: spyQuote.price };
+      }
+      tqqqGate = await loadTqqqGate(live);
+      REALTIME_STATE.tqqqGate = tqqqGate;
+      REALTIME_STATE.tqqqGateAt = +now;
+    } catch (error) {
+      console.warn(`tqqq gate failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
     const cnnScore = alertNumber(snapshot?.context?.cnn_fear_greed?.score);
     const store = await readAlertLog(PORTFOLIO_ALERTS_ROOT);
     // 刚重启时没有「上一次的 CNN」：从日志里取最近一次已知值当起点，
@@ -1598,9 +1675,21 @@ async function runRealtimeMonitorCycle() {
       nearBreakout,
       indexItems,
       portfolioLoss,
+      // QQQ 回撤、TQQQ 买点这类提醒后面附上闸门状态，看到「跌了」的同时看到「能不能买」
+      tqqqGateNote: tqqqGate ? tqqqGateNote(tqqqGate) : null,
     });
     if (cnnScore !== null) REALTIME_STATE.lastCnn = cnnScore;
     if (result.store !== store) await writeAlertLog(PORTFOLIO_ALERTS_ROOT, result.store);
+    if (tqqqGate && tqqqGate.state !== 'unknown') {
+      try {
+        // 持仓快照读不到时不比股数，免得把「没数据」当成「清仓后又买入」
+        const nav = alertNumber(positionsPayload?.net_liquidation) ?? alertNumber(snapshot?.ammo_overview?.nav_usd);
+        const holdings = positions.length > 0 ? tqqqHoldings(positions, nav) : null;
+        await runTqqqGateAlerts({ gate: tqqqGate, holdings, session, now });
+      } catch (error) {
+        console.warn(`tqqq gate alerts failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     if (result.quietQueue.length) REALTIME_STATE.quietQueue.push(...result.quietQueue);
 
     // 免打扰刚结束：把期间攒下的重要提醒合成一条发出去

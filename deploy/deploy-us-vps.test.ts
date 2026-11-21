@@ -326,6 +326,8 @@ describe('恐慌性下跌上线所需', () => {
     const script = await readFile('deploy/deploy-us-vps.sh', 'utf8');
     expect(script).toContain('deploy/panic-drop.mjs "${SERVER}:${REMOTE_RELEASE_APP}/panic-drop.mjs"');
     expect(script).toContain("node --check '${REMOTE_RELEASE_APP}/panic-drop.mjs'");
+    expect(script).toContain('deploy/tqqq-gate.mjs "${SERVER}:${REMOTE_RELEASE_APP}/tqqq-gate.mjs"');
+    expect(script).toContain("node --check '${REMOTE_RELEASE_APP}/tqqq-gate.mjs'");
 
     const gateway = await readFile('deploy/aliyun-gateway.mjs', 'utf8');
     expect(gateway).toContain('createPanicCache(');
