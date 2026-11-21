@@ -53,6 +53,7 @@ export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: 
     room: room.roomValue,
     binding: 'ladder',
     lines: [{ kind: 'ladder', label: '分档', room: room.roomValue, text: `这一档 TQQQ 最多 ${room.allowedPct.toFixed(0)}%，现在 ${room.heldPct.toFixed(1)}%` }],
+    pending: false,
   } : null);
   const tiers = gate?.config?.tiers ?? FALLBACK_TIERS;
   const tier = gate?.tier;
@@ -74,6 +75,7 @@ export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: 
   let verdict: string;
   if (gate === null || gate.state === 'unknown' || tier === undefined) verdict = '不开 TQQQ';
   else if (!open) verdict = `不开 TQQQ · QQQM ${gate.qqqm}`;
+  else if (limits?.pending) verdict = 'TQQQ 先别买 · 总仓位和 Beta 核对中';
   else if (canBuy) verdict = `TQQQ 还能买 ${money(limits!.room)}`;
   else verdict = `现在不能买 TQQQ · ${binding?.label ?? ''}卡住`;
 

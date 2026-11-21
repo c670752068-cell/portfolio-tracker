@@ -41,8 +41,9 @@ describe('TQQQ 还能买多少 = 三个上限里最小的', () => {
     expect(bear.binding).toBe('bear');
   });
 
-  it('总仓位或 Beta 暂时算不出来：不参与，按剩下的算', () => {
-    const limits = tqqqLimits({ gate: OPEN, metrics, guard: guard(40, null), beta: null, tqqqBeta: null })!;
+  it('总仓位和 Beta 都算出来、都有余量时，按最小的算', () => {
+    const limits = tqqqLimits({ gate: OPEN, metrics, guard: guard(20), beta: beta(1.0), tqqqBeta: 3.8 })!;
+    expect(limits.pending).toBe(false);
     expect(limits.room).toBeCloseTo(10_000);
     expect(limits.binding).toBe('ladder');
   });
@@ -78,5 +79,20 @@ describe('牛 / 熊情景', () => {
     const s = regimeScenario('bull', { spy: null, qqqm: null, tqqq: null, tqqqHeld: 0, qqqmHeld: 0, roomValue: 0 });
     expect(s.lines.every((l) => l.median === null)).toBe(true);
     expect(s.roomLoss).toEqual([0, 0]);
+  });
+});
+
+describe('页面刚打开、总仓位或 Beta 还没算出来', () => {
+  it('分档开着也先不给额度，写「还没核对完，先别买」', () => {
+    const limits = tqqqLimits({ gate: OPEN, metrics, guard: guard(40, null), beta: null, tqqqBeta: null })!;
+    expect(limits.pending).toBe(true);
+    expect(limits.room).toBe(0);
+    expect(tqqqLimitNote(limits, money)).toBe('现在不能买 TQQQ：总仓位或 Beta 还没核对完，先别买');
+    const action = applyTqqqGate({ kind: 'buy', label: 'x', reason: 'x', next: 'x', detail: 'd' }, 'TQQQ', OPEN, tqqqLimitNote(limits, money));
+    expect(action.kind).toBe('wait');
+  });
+
+  it('分档本来就不开时不算「核对中」', () => {
+    expect(tqqqLimits({ gate: CLOSED, metrics, guard: guard(40, null), beta: null, tqqqBeta: null })!.pending).toBe(false);
   });
 });

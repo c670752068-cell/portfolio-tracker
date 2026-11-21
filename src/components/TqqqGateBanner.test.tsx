@@ -20,7 +20,7 @@ const html = (gate: Props['gate'], extra: Partial<Props> = {}) =>
 const visible = (out: string) => out.replace(/<div role="tooltip"[\s\S]*?<\/div><\/div><\/span>/, '');
 
 const blockedLimits = {
-  room: 0, binding: 'total' as const,
+  room: 0, binding: 'total' as const, pending: false,
   lines: [
     { kind: 'ladder' as const, label: '分档', room: 9_335, text: '这一档 TQQQ 最多 15%，现在 9.2%' },
     { kind: 'total' as const, label: '总仓位', room: 0, text: '仓位 61.9%，上限 50%，超了 11.9 个点' },
@@ -97,5 +97,14 @@ describe('TQQQ 分档卡片：简洁版', () => {
   it('还没读到：按不开处理', () => {
     expect(html(null)).toContain('TQQQ 分档读取中');
     expect(html(null)).toMatch(/data-tqqq-verdict="true">不开 TQQQ</);
+  });
+});
+
+describe('数据还在路上', () => {
+  it('总仓位 / Beta 没算出来时，结论写「先别买 · 核对中」，不显示金额', () => {
+    const out = renderToStaticMarkup(<TqqqGateBanner gate={OPEN} metrics={metrics} displayCurrency="USD" rates={rates}
+      limits={{ room: 0, binding: null, pending: true, lines: [{ kind: 'ladder', label: '分档', room: 12_500, text: 'x' }, { kind: 'total', label: '总仓位', room: null, text: 'x' }, { kind: 'beta', label: 'Beta', room: null, text: 'x' }] }} />);
+    expect(out).toMatch(/data-tqqq-verdict="true">TQQQ 先别买 · 总仓位和 Beta 核对中</);
+    expect(out).not.toContain('TQQQ 还能买');
   });
 });

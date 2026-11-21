@@ -24,6 +24,8 @@ export interface TqqqLimits {
   /** 卡住的是哪一条（room 由它决定） */
   binding: TqqqLimitKind | null;
   lines: TqqqLimitLine[];
+  /** 总仓位或 Beta 还没算出来：先按不能买处理（宁可错过，不可乱买），room 为 0 */
+  pending: boolean;
 }
 
 export function tqqqLimits({ gate, metrics, guard, beta, tqqqBeta, bearMode = false }: {
@@ -77,12 +79,16 @@ export function tqqqLimits({ gate, metrics, guard, beta, tqqqBeta, bearMode = fa
     if (!line || line.room === null) continue;
     if (line.room < room) { room = line.room; binding = kind; }
   }
-  return { room: Number.isFinite(room) ? room : 0, binding, lines };
+  // 分档开着、但总仓位或 Beta 还没算出来（页面刚打开、数据在路上）：先不给额度
+  const pending = ladder.roomValue > 0 && lines.some((line) => (line.kind === 'total' || line.kind === 'beta') && line.room === null);
+  if (pending) return { room: 0, binding: null, lines, pending };
+  return { room: Number.isFinite(room) ? room : 0, binding, lines, pending };
 }
 
 /** 决策页、提醒里用的一句话：为什么现在不能买 / 还能买多少。 */
 export function tqqqLimitNote(limits: TqqqLimits | null, money: (value: number) => string): string | null {
   if (!limits) return null;
+  if (limits.pending) return '现在不能买 TQQQ：总仓位或 Beta 还没核对完，先别买';
   if (limits.room > 0) return `三个上限里最小的允许再买 ${money(limits.room)}`;
   const line = limits.lines.find((item) => item.kind === limits.binding);
   return line ? `现在不能买 TQQQ：${line.label}卡住了（${line.text}）` : null;
