@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { CLOSED, OPEN } from '../tqqqGate.fixtures';
 import type { ExchangeRates, PortfolioMetrics } from '../types';
-import { TqqqGateBanner } from './TqqqGateBanner';
+import { TierDetail, TqqqGateBanner } from './TqqqGateBanner';
 
 const metrics = {
   totalValue: 150_000,
@@ -54,10 +54,26 @@ describe('TQQQ 分档卡片：简洁版', () => {
     expect(out).toContain('✗ 总仓位');
   });
 
-  it('Beta 显示「1.43 / 1.43」，正好在上限不标红', () => {
+  it('Beta 显示「1.43 / 1.43」，正好在上限：红色「到上限」', () => {
     const out = html(OPEN, { limits: blockedLimits, beta });
     expect(out).toContain('data-portfolio-beta="1.43"');
-    expect(out).toMatch(/text-ink-primary">1\.43 \/ 1\.43</);
+    expect(out).toMatch(/data-chip="beta" data-level="3"/);
+    expect(out).toContain('到上限');
+  });
+
+  it('读数按严重程度上色：SPY -11.5% 和 VIX 35.89 都是「恐慌」（橙），200 日线向上是「正常」', () => {
+    const out = html(OPEN, { limits: blockedLimits, beta });
+    expect(out).toMatch(/data-chip="spy" data-level="2"/);
+    expect(out).toMatch(/data-chip="vix" data-level="2"/);
+    expect(out).toMatch(/data-chip="trend" data-level="0"/);
+    expect(out).toContain('bg-orange-500/15');
+    expect(out).toContain('向上·正常');
+  });
+
+  it('五档都是按钮，可以点开看详情；颜色从灰到深红', () => {
+    const out = html(OPEN);
+    expect(out.match(/data-tier-button=/g)).toHaveLength(5);
+    expect(out).toContain('bg-red-800/25');
   });
 
   it('牛 / 熊：只显示 TQQQ、QQQM 会再亏多少，加一句话', () => {
@@ -106,5 +122,22 @@ describe('数据还在路上', () => {
       limits={{ room: 0, binding: null, pending: true, lines: [{ kind: 'ladder', label: '分档', room: 12_500, text: 'x' }, { kind: 'total', label: '总仓位', room: null, text: 'x' }, { kind: 'beta', label: 'Beta', room: null, text: 'x' }] }} />);
     expect(out).toMatch(/data-tqqq-verdict="true">TQQQ 先别买 · 总仓位和 Beta 核对中</);
     expect(out).not.toContain('TQQQ 还能买');
+  });
+});
+
+describe('点开某一档', () => {
+  const tier3 = { tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加' };
+  it('第 3 档：写还差多少（SPY 3.5 个点、VIX 0.11），到了能买 20%', () => {
+    const out = renderToStaticMarkup(<TierDetail level={tier3} current={2} drawdownPct={-11.5} vix={35.89} trendOk gap={5} />);
+    expect(out).toContain('还没到');
+    expect(out).toContain('还差 3.5 个点');
+    expect(out).toContain('还差 0.11');
+    expect(out).toContain('TQQQ 最多到总资产 20%');
+  });
+  it('当前档写「现在就在这一档」；200 日线下坡时提醒会降一档', () => {
+    const tier2 = { ...tier3, tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15 };
+    const out = renderToStaticMarkup(<TierDetail level={tier2} current={2} drawdownPct={-11.5} vix={35.89} trendOk={false} gap={5} />);
+    expect(out).toContain('现在就在这一档');
+    expect(out).toContain('会降一档');
   });
 });

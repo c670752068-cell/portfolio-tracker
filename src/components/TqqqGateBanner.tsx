@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
+import { SEVERITY_LABEL, SEVERITY_STYLE, betaSeverity, spySeverity, trendSeverity, vixSeverity, type Severity } from '../marketSeverity';
 import type { PortfolioBeta } from '../portfolioBeta';
 import { regimeScenario, type Regime } from '../regimeScenarios';
 import { gateIsOpen, tqqqRoom, type TqqqGate, type TqqqTier } from '../tqqqGate';
@@ -85,12 +87,18 @@ export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: 
   });
   const bear = regime === 'bear';
 
-  const chips: Array<{ key: string; label: string; value: string; warn?: boolean }> = gate?.spy && gate.vix ? [
-    { key: 'spy', label: 'SPY 回撤', value: `${signed(gate.spy.drawdownPct)}%` },
-    { key: 'vix', label: 'VIX 收盘', value: gate.vix.close.toFixed(2) },
-    { key: 'trend', label: '200 日线', value: trend?.met === false ? '下坡' : '向上', warn: trend?.met === false },
-    { key: 'beta', label: 'Beta / 上限', value: beta ? `${beta.beta.toFixed(2)} / ${beta.cap !== null ? beta.cap.toFixed(2) : '—'}` : '—', warn: beta !== null && beta.over >= 0.005 },
+  // 四个读数，按严重程度上色：平静（灰）→ 紧张（黄）→ 恐慌（橙）→ 深度恐慌（红）→ 极端（深红）
+  const trendLevel = trendSeverity(trend?.met);
+  const betaLevel = beta ? betaSeverity(beta.beta, beta.cap) : null;
+  const chips: Array<{ key: string; label: string; value: string; level: Severity; mood: string }> = gate?.spy && gate.vix ? [
+    { key: 'spy', label: 'SPY 回撤', value: `${signed(gate.spy.drawdownPct)}%`, level: spySeverity(gate.spy.drawdownPct), mood: SEVERITY_LABEL[spySeverity(gate.spy.drawdownPct)] },
+    { key: 'vix', label: 'VIX 收盘', value: gate.vix.close.toFixed(2), level: vixSeverity(gate.vix.close), mood: SEVERITY_LABEL[vixSeverity(gate.vix.close)] },
+    { key: 'trend', label: '200 日线', value: trend?.met === false ? '下坡' : '向上', level: trendLevel.level, mood: trendLevel.label },
+    { key: 'beta', label: 'Beta / 上限', value: beta ? `${beta.beta.toFixed(2)} / ${beta.cap !== null ? beta.cap.toFixed(2) : '—'}` : '—', level: betaLevel?.level ?? 0, mood: betaLevel?.label ?? '计算中' },
   ] : [];
+  // 点哪一档就展开那一档：条件、现在差多少、到了能买多少
+  const [openTier, setOpenTier] = useState<number | null>(null);
+  const shownTier = openTier === null ? null : tiers.find((level) => level.tier === openTier) ?? null;
 
   return (
     <section
@@ -135,32 +143,39 @@ export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: 
 
       <p className={`mt-1 text-lg font-bold md:text-xl ${toneText}`} data-tqqq-verdict>{verdict}</p>
 
-      {/* 五档条：当前档高亮 */}
+      {/* 五档条：颜色从平静到极端，当前档加粗描边；点一下看那一档的情况 */}
       <ol className="mt-2 grid grid-cols-5 gap-1" aria-label="TQQQ 分档">
         {tiers.map((level) => {
           const current = level.tier === tier;
+          const style = SEVERITY_STYLE[Math.min(4, Math.max(0, level.tier)) as Severity];
           return (
-            <li
-              key={level.tier}
-              data-tier={level.tier}
-              aria-current={current ? 'true' : undefined}
-              className={`rounded-lg px-1 py-1 text-center text-[11px] leading-tight tabular-nums ${current
-                ? `${open ? 'bg-gain/20 ring-gain' : 'bg-loss/20 ring-loss'} font-semibold text-ink-primary ring-1`
-                : 'bg-surface-base/50 text-ink-muted'}`}
-            >
-              <span className="block" title={`${tierCondition(level)} → QQQM ${level.qqqm}`}>{level.tier} {level.name}</span>
-              <span className="block">{level.tqqqCapPct > 0 ? `≤${level.tqqqCapPct}%` : '不开'}</span>
+            <li key={level.tier} data-tier={level.tier} aria-current={current ? 'true' : undefined}>
+              <button
+                type="button"
+                data-tier-button={level.tier}
+                title={`${tierCondition(level)} · 点一下看详情`}
+                aria-expanded={openTier === level.tier}
+                onClick={() => setOpenTier(openTier === level.tier ? null : level.tier)}
+                className={`min-h-0 w-full rounded-lg px-1 py-1 text-center text-[11px] leading-tight tabular-nums ${current ? `${style.tierCurrent} font-bold` : style.tier} ${openTier === level.tier ? 'outline outline-2 outline-offset-1 outline-ink-muted' : ''}`}
+              >
+                <span className="block">{current ? '▶ ' : ''}{level.tier} {level.name}</span>
+                <span className="block">{level.tqqqCapPct > 0 ? `≤${level.tqqqCapPct}%` : '不开'}</span>
+              </button>
             </li>
           );
         })}
       </ol>
+      {shownTier && gate?.spy && gate.vix && (
+        <TierDetail level={shownTier} current={tier ?? null} drawdownPct={gate.spy.drawdownPct} vix={gate.vix.close} trendOk={trend?.met !== false} gap={gap} />
+      )}
 
       {chips.length > 0 && (
         <ul className="mt-2 grid grid-cols-4 gap-1 text-center text-[11px] tabular-nums">
           {chips.map((chip) => (
-            <li key={chip.key} data-chip={chip.key} {...(chip.key === 'beta' ? { 'data-portfolio-beta': beta ? beta.beta.toFixed(2) : '' } : {})} className="rounded-lg bg-surface-base/50 px-1 py-1">
-              <span className="block text-ink-muted">{chip.label}</span>
-              <strong className={`text-xs md:text-sm ${chip.warn ? 'text-loss' : 'text-ink-primary'}`}>{chip.value}</strong>
+            <li key={chip.key} data-chip={chip.key} data-level={chip.level} {...(chip.key === 'beta' ? { 'data-portfolio-beta': beta ? beta.beta.toFixed(2) : '' } : {})} className={`rounded-lg px-1 py-1 ${SEVERITY_STYLE[chip.level].chip}`}>
+              <span className={`block ${chip.level === 4 ? 'text-white/80' : 'text-ink-muted'}`}>{chip.label}</span>
+              <strong className={`block text-xs md:text-sm ${SEVERITY_STYLE[chip.level].text}`}>{chip.value}</strong>
+              <span className={`block text-[10px] font-semibold ${SEVERITY_STYLE[chip.level].text}`}>{chip.mood}</span>
             </li>
           ))}
         </ul>
@@ -234,5 +249,49 @@ export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: 
       )}
 
     </section>
+  );
+}
+
+/** 点开某一档：这一档要什么条件、现在离它多远、到了以后能买多少。 */
+export function TierDetail({ level, current, drawdownPct, vix, trendOk, gap }: {
+  level: TqqqTier; current: number | null; drawdownPct: number; vix: number; trendOk: boolean; gap: number;
+}) {
+  const depth = -drawdownPct;
+  const style = SEVERITY_STYLE[Math.min(4, Math.max(0, level.tier)) as Severity];
+  const spyNeed = level.spyDrawdownMinPct;
+  const spyMet = level.tier === 0 ? depth < 5 : depth >= spyNeed;
+  const vixMet = level.vixCloseMin === null || vix >= level.vixCloseMin;
+  let status: string;
+  if (current === level.tier) status = '现在就在这一档';
+  else if (current !== null && current > level.tier) status = '已经越过这一档';
+  else status = '还没到';
+  return (
+    <div data-tier-detail={level.tier} className={`mt-1.5 rounded-xl p-2 text-xs leading-relaxed tabular-nums ${style.chip}`}>
+      <p className="flex items-baseline justify-between gap-2">
+        <strong className={level.tier === 4 ? 'text-white' : 'text-ink-primary'}>第 {level.tier} 档 · {level.name}</strong>
+        <span className={`font-semibold ${style.text}`}>{status}</span>
+      </p>
+      <ul className={`mt-1 space-y-0.5 ${level.tier === 4 ? 'text-white/90' : 'text-ink-secondary'}`}>
+        {level.tier === 0 ? (
+          <li>{spyMet ? '✓' : '✗'} SPY 跌不到 5%（现在 {drawdownPct.toFixed(1)}%）</li>
+        ) : (
+          <li>
+            {spyMet ? '✓' : '✗'} SPY 跌 ≥ {spyNeed}%：现在 {drawdownPct.toFixed(1)}%
+            {!spyMet && <strong>，还差 {(spyNeed - depth).toFixed(1)} 个点</strong>}
+          </li>
+        )}
+        {level.vixCloseMin !== null && (
+          <li>
+            {vixMet ? '✓' : '✗'} VIX 收盘 ≥ {level.vixCloseMin}：现在 {vix.toFixed(2)}
+            {!vixMet && <strong>，还差 {(level.vixCloseMin - vix).toFixed(2)}</strong>}
+          </li>
+        )}
+        {!trendOk && level.tier >= 2 && <li>⚠ 200 日线在走下坡：条件到了也会降一档</li>}
+        <li>
+          到了以后：{level.tqqqCapPct > 0 ? `TQQQ 最多到总资产 ${level.tqqqCapPct}%` : '不开 TQQQ'}，QQQM {level.qqqm}
+          {level.tqqqCapPct > 0 && `；比上一档至少再隔 ${gap} 个交易日，总仓位和 Beta 上限优先`}
+        </li>
+      </ul>
+    </div>
   );
 }
