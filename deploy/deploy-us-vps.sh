@@ -63,6 +63,7 @@ rsync -e "${RSYNC_SHELL}" -az --delete dist/ "${SERVER}:${REMOTE_RELEASE_WEB}/"
 "${SCP_CMD[@]}" deploy/volatility-index.mjs "${SERVER}:${REMOTE_RELEASE_APP}/volatility-index.mjs"
 "${SCP_CMD[@]}" deploy/panic-drop.mjs "${SERVER}:${REMOTE_RELEASE_APP}/panic-drop.mjs"
 "${SCP_CMD[@]}" deploy/tqqq-gate.mjs "${SERVER}:${REMOTE_RELEASE_APP}/tqqq-gate.mjs"
+"${SCP_CMD[@]}" deploy/portfolio-beta.mjs "${SERVER}:${REMOTE_RELEASE_APP}/portfolio-beta.mjs"
 "${SCP_CMD[@]}" deploy/overnight-quotes.mjs "${SERVER}:${REMOTE_RELEASE_APP}/overnight-quotes.mjs"
 "${SCP_CMD[@]}" deploy/quote-freshness.mjs "${SERVER}:${REMOTE_RELEASE_APP}/quote-freshness.mjs"
 "${SCP_CMD[@]}" deploy/portfolio-loss.mjs "${SERVER}:${REMOTE_RELEASE_APP}/portfolio-loss.mjs"
@@ -110,6 +111,7 @@ rsync -e "${RSYNC_SHELL}" -az --delete dist/ "${SERVER}:${REMOTE_RELEASE_WEB}/"
   node --check '${REMOTE_RELEASE_APP}/volatility-index.mjs' && \
   node --check '${REMOTE_RELEASE_APP}/panic-drop.mjs' && \
   node --check '${REMOTE_RELEASE_APP}/tqqq-gate.mjs' && \
+  node --check '${REMOTE_RELEASE_APP}/portfolio-beta.mjs' && \
   node --check '${REMOTE_RELEASE_APP}/overnight-quotes.mjs' && \
   node --check '${REMOTE_RELEASE_APP}/quote-freshness.mjs' && \
   node --check '${REMOTE_RELEASE_APP}/portfolio-loss.mjs' && \

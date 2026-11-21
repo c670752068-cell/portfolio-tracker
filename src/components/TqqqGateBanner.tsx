@@ -1,93 +1,236 @@
 import { formatDisplayMoney } from '../displayCurrency';
-import { ITCH_WORST_CASES, gateIsOpen, tqqqRoom, type TqqqGate } from '../tqqqGate';
+import type { PortfolioBeta } from '../portfolioBeta';
+import { regimeScenario, type Regime } from '../regimeScenarios';
+import { gateIsOpen, tqqqRoom, type TqqqGate, type TqqqTier } from '../tqqqGate';
+import type { TqqqLimits } from '../tqqqLimits';
 import type { DisplayCurrency, ExchangeRates, PortfolioMetrics } from '../types';
 
+const FALLBACK_TIERS: TqqqTier[] = [
+  { tier: 0, name: '平时', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投' },
+  { tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '可以加' },
+  { tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15, qqqm: '可以加' },
+  { tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加' },
+  { tier: 4, name: '极端', spyDrawdownMinPct: 20, vixCloseMin: 45, tqqqCapPct: 30, qqqm: '可以加' },
+];
+
+function tierCondition(level: TqqqTier): string {
+  if (level.tier === 0) return 'SPY 跌不到 5%';
+  if (level.vixCloseMin === null) return `SPY 跌 ${level.spyDrawdownMinPct}–10%`;
+  return `SPY 跌 ≥ ${level.spyDrawdownMinPct}% 且 VIX ≥ ${level.vixCloseMin}`;
+}
+
+function signed(value: number, digits = 1) {
+  return `${value >= 0 ? '+' : ''}${value.toFixed(digits)}`;
+}
+
+function heldValue(metrics: PortfolioMetrics | null, symbol: string): number {
+  return metrics?.holdingsMetrics
+    .filter((m) => m.holding.assetType !== 'option' && m.holding.symbol.trim().toUpperCase() === symbol)
+    .reduce((sum, m) => sum + Math.abs(m.marketValue), 0) ?? 0;
+}
+
 /**
- * 总览最上面：TQQQ 能不能开仓。关着是红的，写清楚差哪个条件、手痒买满会亏多少；
- * 开着是绿的，写清楚这一批最多买到多少、还能买多少。只提醒，不下单。
+ * TQQQ 分档卡片（放在 VIX 卡片下面）：现在第几档、还能不能买、卡在哪；
+ * 牛 / 熊两种情况下你会再亏多少。细节（五档条件、规则）折叠起来。只提醒，不下单。
  */
-export function TqqqGateBanner({ gate, metrics, displayCurrency, rates }: {
+export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: limitsProp = null, beta = null, regime = 'bull', regimeAuto = true, onRegimeChange }: {
   gate: TqqqGate | null;
   metrics: PortfolioMetrics | null;
   displayCurrency: DisplayCurrency;
   rates: ExchangeRates;
+  limits?: TqqqLimits | null;
+  beta?: PortfolioBeta | null;
+  regime?: Regime;
+  /** true = 没手动选过，按 200 日线自动判断 */
+  regimeAuto?: boolean;
+  onRegimeChange?: (regime: Regime | null) => void;
 }) {
   const money = (value: number) => formatDisplayMoney(value, displayCurrency, rates);
   const room = tqqqRoom(gate, metrics);
   const open = gateIsOpen(gate);
-  const conditions = gate?.conditions ?? [];
-  const batches = gate?.config?.batches ?? 3;
+  // 总仓位 / Beta 还没算出来时，先只按分档
+  const limits: TqqqLimits | null = limitsProp ?? (room ? {
+    room: room.roomValue,
+    binding: 'ladder',
+    lines: [{ kind: 'ladder', label: '分档', room: room.roomValue, text: `这一档 TQQQ 最多 ${room.allowedPct.toFixed(0)}%，现在 ${room.heldPct.toFixed(1)}%` }],
+  } : null);
+  const tiers = gate?.config?.tiers ?? FALLBACK_TIERS;
+  const tier = gate?.tier;
+  const gap = gate?.config?.batchGapSessions ?? 5;
+  const hardCap = gate?.config?.maxWeightPct ?? 30;
+  const pending = gate?.marketTier !== undefined && tier !== undefined && gate.marketTier > tier;
+  const nextConditions = (gate?.conditions ?? []).filter((item) => item.id !== 'trend');
+  const trend = gate?.conditions?.find((item) => item.id === 'trend');
+  const atTop = tier !== undefined && tier >= tiers[tiers.length - 1].tier;
+  const canBuy = open && limits !== null && limits.room > 0;
+  const toneText = canBuy ? 'text-gain' : open ? 'text-trim' : 'text-loss';
+  const binding = limits?.lines.find((line) => line.kind === limits.binding);
+
+  let title: string;
+  if (gate === null) title = 'TQQQ 分档读取中…';
+  else if (gate.state === 'unknown' || tier === undefined) title = 'TQQQ 分档读不到 · 按不开处理';
+  else title = `第 ${tier} 档 · ${gate.tierName}`;
+
+  let verdict: string;
+  if (gate === null || gate.state === 'unknown' || tier === undefined) verdict = '不开 TQQQ';
+  else if (!open) verdict = `不开 TQQQ · QQQM ${gate.qqqm}`;
+  else if (canBuy) verdict = `TQQQ 还能买 ${money(limits!.room)}`;
+  else verdict = `现在不能买 TQQQ · ${binding?.label ?? ''}卡住`;
+
+  const scenario = regimeScenario(regime, {
+    spy: null, qqqm: null, tqqq: null,
+    tqqqHeld: heldValue(metrics, 'TQQQ'), qqqmHeld: heldValue(metrics, 'QQQM'), roomValue: 0,
+  });
+  const bear = regime === 'bear';
+
+  const chips: Array<{ key: string; label: string; value: string; warn?: boolean }> = gate?.spy && gate.vix ? [
+    { key: 'spy', label: 'SPY 回撤', value: `${signed(gate.spy.drawdownPct)}%` },
+    { key: 'vix', label: 'VIX 收盘', value: gate.vix.close.toFixed(2) },
+    { key: 'trend', label: '200 日线', value: trend?.met === false ? '下坡' : '向上', warn: trend?.met === false },
+    { key: 'beta', label: 'Beta / 上限', value: beta ? `${beta.beta.toFixed(2)} / ${beta.cap !== null ? beta.cap.toFixed(2) : '—'}` : '—', warn: beta !== null && beta.over >= 0.005 },
+  ] : [];
 
   return (
     <section
       data-tqqq-gate={gate?.state ?? 'loading'}
-      className={`rounded-2xl border border-l-4 p-3 text-sm leading-relaxed sm:p-4 ${open
-        ? 'border-gain/40 border-l-gain bg-gain/10'
-        : 'border-loss/40 border-l-loss bg-loss/10'}`}
+      data-tqqq-tier={tier ?? ''}
+      data-regime={regime}
+      className="relative z-20 rounded-2xl border border-neutral/50 bg-surface-raised p-3 text-sm leading-relaxed md:p-4"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h2 className={`text-base font-bold sm:text-lg ${open ? 'text-gain' : 'text-loss'}`}>
-          {open
-            ? `🟢 TQQQ 允许开仓 · 第 ${gate!.batchesUnlocked}/${batches} 批`
-            : gate === null ? '⏳ TQQQ 开仓闸门读取中…（读到之前按关闭处理）' : '🔒 TQQQ 禁止开仓'}
-        </h2>
-        {gate?.asOf && <span className="text-xs text-ink-muted tabular-nums">按 {gate.asOf} 收盘判定</span>}
+      <div className="flex items-baseline justify-between gap-x-3">
+        <h2 className="text-sm font-semibold text-ink-secondary md:text-base">TQQQ 分档 · <span className="text-ink-primary">{title}</span></h2>
+        <span className="flex items-baseline gap-2">
+          {gate?.asOf && <span className="text-[11px] text-ink-muted tabular-nums">{gate.asOf.slice(5)} 收盘</span>}
+          {/* 规则说明：鼠标移上去显示，手机点一下显示 */}
+          <span className="group relative">
+            <button type="button" aria-label="规则说明" data-rules-trigger className="min-h-0 rounded-full px-1 text-ink-muted hover:text-ink-primary focus:text-ink-primary">ⓘ</button>
+            <div role="tooltip" data-rules className="invisible absolute right-0 top-6 z-30 w-72 max-w-[85vw] rounded-xl border border-neutral/50 bg-surface-overlay p-3 text-xs leading-relaxed text-ink-secondary opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
+              <div className="space-y-1.5 tabular-nums">
+                {!atTop && nextConditions.length > 0 && gate?.targetTier !== undefined && (
+                  <p>
+                    进第 {gate.targetTier} 档还差：{nextConditions.map((item) => (
+                      <span key={item.id} data-gate-condition={item.id} data-met={item.met} className="mr-2 inline-block">
+                        <span className={item.met ? 'text-gain' : 'text-loss'}>{item.met ? '✓' : '✗'}</span> {item.text}
+                      </span>
+                    ))}
+                  </p>
+                )}
+                {limits?.lines.map((line) => <p key={line.kind}>{line.label}：{line.text}</p>)}
+                <p>
+                  亏损按历史 {scenario.stat.count} 次{bear ? '熊市' : '牛市回调'}（{scenario.stat.episodes.map((d) => d.slice(0, 4)).join('、')}）从进第 2 档起又跌的中位 / 最坏幅度算：
+                  TQQQ {scenario.stat.tqqqFurther.median}% / {scenario.stat.tqqqFurther.worst}%，QQQM {scenario.stat.qqqFurther.median}% / {scenario.stat.qqqFurther.worst}%。
+                  {regimeAuto ? `现在按 200 日线自动选的${bear ? '熊市' : '牛市回调'}。` : <>你手动选的。<button type="button" className="underline" onClick={() => onRegimeChange?.(null)}>改回自动</button></>}
+                </p>
+                <p>
+                  规则：一档只买一批，两次升档至少隔 {gap} 个交易日；200 日线走下坡降一档；第 4 档前最多 20%，硬顶 {hardCap}%；
+                  总仓位和 Beta 上限{beta?.capSetOn ? `（${beta.capSetOn} 定为 ${beta.cap?.toFixed(2)}）` : ''}优先于分档。按收盘判定，只提醒不下单。
+                </p>
+              </div>
+            </div>
+          </span>
+        </span>
       </div>
 
-      {conditions.length > 0 && (
-        <ul className="mt-2 grid gap-1 sm:grid-cols-3">
-          {conditions.map((item) => (
+      <p className={`mt-1 text-lg font-bold md:text-xl ${toneText}`} data-tqqq-verdict>{verdict}</p>
+
+      {/* 五档条：当前档高亮 */}
+      <ol className="mt-2 grid grid-cols-5 gap-1" aria-label="TQQQ 分档">
+        {tiers.map((level) => {
+          const current = level.tier === tier;
+          return (
             <li
-              key={item.id}
-              data-gate-condition={item.id}
-              data-met={item.met}
-              className="rounded-lg bg-surface-base/50 px-2 py-1.5 text-xs tabular-nums"
+              key={level.tier}
+              data-tier={level.tier}
+              aria-current={current ? 'true' : undefined}
+              className={`rounded-lg px-1 py-1 text-center text-[11px] leading-tight tabular-nums ${current
+                ? `${open ? 'bg-gain/20 ring-gain' : 'bg-loss/20 ring-loss'} font-semibold text-ink-primary ring-1`
+                : 'bg-surface-base/50 text-ink-muted'}`}
             >
-              <span className={item.met ? 'text-gain' : 'text-loss'}>{item.met ? '✓' : '✗'}</span> {item.text}
+              <span className="block" title={`${tierCondition(level)} → QQQM ${level.qqqm}`}>{level.tier} {level.name}</span>
+              <span className="block">{level.tqqqCapPct > 0 ? `≤${level.tqqqCapPct}%` : '不开'}</span>
+            </li>
+          );
+        })}
+      </ol>
+
+      {chips.length > 0 && (
+        <ul className="mt-2 grid grid-cols-4 gap-1 text-center text-[11px] tabular-nums">
+          {chips.map((chip) => (
+            <li key={chip.key} data-chip={chip.key} {...(chip.key === 'beta' ? { 'data-portfolio-beta': beta ? beta.beta.toFixed(2) : '' } : {})} className="rounded-lg bg-surface-base/50 px-1 py-1">
+              <span className="block text-ink-muted">{chip.label}</span>
+              <strong className={`text-xs md:text-sm ${chip.warn ? 'text-loss' : 'text-ink-primary'}`}>{chip.value}</strong>
             </li>
           ))}
         </ul>
       )}
-      {gate?.state === 'unknown' && (
-        <p className="mt-2 text-xs text-ink-secondary">{gate.reason || '闸门数据暂时取不到'}，按关闭处理。</p>
-      )}
 
-      {!open && gate?.preview?.wouldOpen && (
-        <p className="mt-2 font-semibold text-trim">
-          ⏳ 盘中已经满足（VIX {gate.preview.vix.toFixed(2)} · SPY {gate.preview.drawdownPct.toFixed(1)}%），但要等今天收盘确认——现在不要买。
+      {/* 三个上限，一行 */}
+      {open && limits && (
+        <p className="mt-2 flex flex-wrap gap-1 text-[11px] tabular-nums" data-tqqq-room={Math.round(limits.room)} data-binding={limits.binding ?? ''}>
+          {limits.lines.map((line) => (
+            <span
+              key={line.kind}
+              data-limit={line.kind}
+              title={line.text}
+              className={`rounded-full px-2 py-0.5 ${line.room === null ? 'bg-surface-base/50 text-ink-muted' : line.room > 0 ? 'bg-gain/15 text-gain' : 'bg-loss/15 text-loss'}`}
+            >
+              {line.room === null ? '·' : line.room > 0 ? '✓' : '✗'} {line.label}{line.room !== null && line.room > 0 ? ` ${money(line.room)}` : ''}
+            </span>
+          ))}
         </p>
       )}
 
-      {open && room && (
-        <div className="mt-2 space-y-0.5 text-xs tabular-nums sm:text-sm">
-          <p>
-            这一批 TQQQ 正股最多到总资产 <strong>{room.allowedPct.toFixed(1)}%</strong>（{money(room.allowedValue)}）·
-            现在 {room.heldPct.toFixed(1)}%（{money(room.heldValue)}）·{' '}
-            {room.overValue > 0
-              ? <strong className="text-loss">已超出 {money(room.overValue)}，不要再买</strong>
-              : <strong>还能买 {money(room.roomValue)}</strong>}
-          </p>
-          <p className="text-ink-secondary">
-            {gate!.nextBatchInSessions != null
-              ? `下一批：闸门仍开着、再过 ${gate!.nextBatchInSessions} 个交易日才放开。`
-              : '三批都已放开，这是上限。'}
-            每天收盘后重新判定；闸门一关就停止买入。
+      {pending && (
+        <p className="mt-1 text-xs font-semibold text-trim">
+          收盘已到第 {gate!.marketTier} 档，{gate!.nextBatchInSessions != null ? `再过 ${gate!.nextBatchInSessions} 个交易日` : '满间隔后'}才放开。
+        </p>
+      )}
+      {gate?.preview?.wouldOpen && (
+        <p className="mt-1 text-xs font-semibold text-trim">
+          ⏳ 盘中已到{gate.preview.tier !== undefined ? `第 ${gate.preview.tier} 档` : '更高一档'}，等收盘确认，现在不要买。
+        </p>
+      )}
+
+      {/* 牛 / 熊：只显示会再亏多少 */}
+      {gate !== null && gate.state !== 'unknown' && (
+        <div className="mt-3 border-t border-neutral/40 pt-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-ink-secondary">如果这一轮是</span>
+            <div className="inline-flex rounded-full bg-surface-base/70 p-0.5" role="group" aria-label="按牛市回调或熊市看">
+              {(['bull', 'bear'] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={regime === value}
+                  data-regime-button={value}
+                  onClick={() => onRegimeChange?.(value)}
+                  className={`min-h-8 rounded-full px-3 text-xs font-semibold ${regime === value
+                    ? value === 'bear' ? 'bg-loss text-white' : 'bg-gain text-white'
+                    : 'text-ink-secondary'}`}
+                >
+                  {value === 'bull' ? '牛市回调' : '熊市'}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2 tabular-nums">
+            <div data-scenario-loss="TQQQ" className="rounded-xl bg-surface-base/50 px-2 py-1.5">
+              <span className="block text-[11px] text-ink-muted">TQQQ 再亏</span>
+              <strong className="text-base text-loss md:text-lg">{money(scenario.tqqqLoss[0])}</strong>
+              <span className="block text-[11px] text-ink-muted">最坏 {money(scenario.tqqqLoss[1])}</span>
+            </div>
+            <div data-scenario-loss="QQQM" className="rounded-xl bg-surface-base/50 px-2 py-1.5">
+              <span className="block text-[11px] text-ink-muted">QQQM 再亏</span>
+              <strong className="text-base text-loss md:text-lg">{money(scenario.qqqmLoss[0])}</strong>
+              <span className="block text-[11px] text-ink-muted">最坏 {money(scenario.qqqmLoss[1])}</span>
+            </div>
+          </div>
+          <p className={`mt-1.5 text-xs ${bear ? 'font-semibold text-loss' : 'text-ink-secondary'}`}>
+            {bear ? '熊市：TQQQ 不开，只加 QQQM。' : '牛长熊短，但分不清时，多买 QQQM、不买 TQQQ。'}
           </p>
         </div>
       )}
 
-      {!open && room && (
-        <div className="mt-2 space-y-0.5 text-xs tabular-nums sm:text-sm">
-          <p className="font-semibold text-loss">
-            价格看起来再便宜也不买。只看 QQQ 跌了就抄 TQQQ，历史上之后又跌了{' '}
-            {ITCH_WORST_CASES.map((item) => `${Math.round(item.drawdown * 100)}%（${item.when}）`).join('、')}。
-          </p>
-          <p className="text-ink-secondary">
-            如果现在手痒买满上限 {money(room.itchBuyValue)}，按这两次的情况会亏 {money(room.itchLossRange[0])}～{money(room.itchLossRange[1])}。
-            {room.heldValue > 0 && ` 现有 TQQQ 正股 ${money(room.heldValue)}（${room.heldPct.toFixed(1)}%）可以拿着，但闸门关闭期间不能再加。`}
-          </p>
-        </div>
-      )}
     </section>
   );
 }

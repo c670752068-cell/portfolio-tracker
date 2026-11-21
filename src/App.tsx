@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TqqqGateBanner } from './components/TqqqGateBanner';
 import { useTqqqGate } from './tqqqGate';
+import { computePortfolioBeta, useBetaStats } from './portfolioBeta';
+import { loadRegimeChoice, saveRegimeChoice, type Regime } from './regimeScenarios';
+import { tqqqLimitNote, tqqqLimits } from './tqqqLimits';
+import { formatDisplayMoney } from './displayCurrency';
 import { AllocationChart } from './components/AllocationChart';
 import { AlertRulesPanel } from './components/AlertRulesPanel';
 import { BehaviorMirrorCard } from './components/BehaviorMirrorCard';
@@ -465,9 +469,30 @@ export default function App() {
   const metrics = useMemo(() => computeMetrics(portfolio, rates), [portfolio, rates]);
   const panicDrop = usePanicDrop();
   // 卡片徽章只看仓位和上限，上限不用 SPY 距前高
-  const capBadge = useMemo(
-    () => positionBadge(positionGuard(metrics, null, capSignalsFrom(quantAnalysis, panicDrop))),
+  const capGuard = useMemo(
+    () => positionGuard(metrics, null, capSignalsFrom(quantAnalysis, panicDrop)),
     [metrics, quantAnalysis, panicDrop],
+  );
+  const capBadge = useMemo(() => positionBadge(capGuard), [capGuard]);
+  // 持仓 Beta：单只 Beta 服务器按用户表格口径算，这里按实时市值加权
+  const betaStats = useBetaStats();
+  const portfolioBeta = useMemo(() => computePortfolioBeta(metrics, betaStats), [metrics, betaStats]);
+  // 牛/熊视角：没手动选过就按 SPY 200 日线自动判断；熊市视角下 TQQQ 不开
+  const [regimeChoice, setRegimeChoice] = useState<Regime | null>(() => loadRegimeChoice());
+  const regimeTrendDown = tqqqGate?.conditions?.find((item) => item.id === 'trend')?.met === false;
+  const regime: Regime = regimeChoice ?? (regimeTrendDown ? 'bear' : 'bull');
+  const changeRegime = useCallback((next: Regime | null) => {
+    setRegimeChoice(next);
+    saveRegimeChoice(next);
+  }, []);
+  // TQQQ 还能买多少 = 分档、总仓位、Beta 三个上限里最小的（总仓位和 Beta 优先）
+  const tqqqLimitState = useMemo(() => tqqqLimits({
+    gate: tqqqGate, metrics, guard: capGuard, beta: portfolioBeta,
+    tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear',
+  }), [tqqqGate, metrics, capGuard, portfolioBeta, betaStats, regime]);
+  const tqqqLimitText = useMemo(
+    () => tqqqLimitNote(tqqqLimitState, (value) => formatDisplayMoney(value, settings.displayCurrency, rates)),
+    [tqqqLimitState, settings.displayCurrency, rates],
   );
   const needsReviewCount = countNeedsReview(portfolio.holdings);
   const deltaEstimatedCount = metrics.holdingsMetrics.filter((metric) => metric.holding.quote?.source === 'delta_estimate').length;
@@ -670,8 +695,12 @@ export default function App() {
       )}
       {tab === 'dashboard' && privateDataState === 'ready' && (
         <section className="space-y-3 md:space-y-5">
-          <TqqqGateBanner gate={tqqqGate} metrics={metrics} displayCurrency={settings.displayCurrency} rates={rates} />
           <MarketIndicators snapshot={quantAnalysis} positionBadge={capBadge} />
+          {/* TQQQ 分档放在 VIX 卡片下面（用户 2026-11-21 要求，不置顶） */}
+          <TqqqGateBanner
+            gate={tqqqGate} metrics={metrics} displayCurrency={settings.displayCurrency} rates={rates}
+            limits={tqqqLimitState} beta={portfolioBeta} regime={regime} regimeAuto={regimeChoice === null} onRegimeChange={changeRegime}
+          />
           {latestAlert && (
             <div className="rounded-2xl border border-trim/40 border-l-4 border-l-trim bg-trim/10 p-4 text-sm leading-relaxed text-ink-primary">
               <strong><span className="tabular-nums">{latestAlert.symbol}</span> 目标提醒已触发</strong> · <span className="tabular-nums">{latestAlert.last_reminder_at}</span>。只提醒不下单，请在券商 App 手动执行。
@@ -816,6 +845,7 @@ export default function App() {
         <section>
           <ValuationPanel
             positionBadge={capBadge}
+            tqqqLimitNote={tqqqLimitText}
             initialSymbol={decisionSymbol}
             snapshot={quantAnalysis}
             onDirtyChange={setValuationEditorDirty}

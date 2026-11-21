@@ -35,6 +35,8 @@ interface ValuationPanelProps {
   valuationSettings?: ValuationSettings;
   totalAssets?: number;
   positionBadge?: PositionBadge | null;
+  /** TQQQ 三个上限（分档、总仓位、Beta）里卡住的那条，决策页 TQQQ 标签用 */
+  tqqqLimitNote?: string | null;
 }
 
 export function ValuationPanel({
@@ -47,6 +49,7 @@ export function ValuationPanel({
   refreshState,
   refreshCooldownSeconds,
   positionBadge,
+  tqqqLimitNote = null,
 }: ValuationPanelProps) {
   if (!snapshot) return <PreparingState />;
   const valuation = snapshot.valuation_tab;
@@ -63,6 +66,7 @@ export function ValuationPanel({
         onRefresh={onRefreshQuant}
         refreshState={refreshState}
         cooldownSeconds={refreshCooldownSeconds}
+        tqqqLimitNote={tqqqLimitNote}
       />
     </div>
   );

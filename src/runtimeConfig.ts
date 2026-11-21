@@ -83,6 +83,10 @@ export function getServerTqqqGateUrl(): string {
   return apiUrl('/api/portfolio/tqqq-gate');
 }
 
+export function getServerPortfolioBetaUrl(): string {
+  return apiUrl('/api/portfolio/beta');
+}
+
 export function getServerDecisionLogUrl(): string {
   return apiUrl('/api/portfolio/decision-log');
 }

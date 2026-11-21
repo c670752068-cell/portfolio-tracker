@@ -1,6 +1,6 @@
-// TQQQ 开仓闸门（网页侧）：闸门由服务器算（deploy/tqqq-gate.mjs），这里只取数、展示、覆盖决策标签。
-// 规则：VIX 收盘 ≥ 36 且 SPY 离 52 周高点回撤 ≥ 10% 且 SPY 200 日线没下行，才允许开仓 TQQQ；
-// 其他任何情况都不允许。分三批，每批 = 上限的 1/3。
+// TQQQ 分档开仓（网页侧）：档位由服务器算（deploy/tqqq-gate.mjs），这里只取数、展示、覆盖决策标签。
+// 规则：以 SPY 回撤为主、VIX 收盘为确认，分 0～4 档；第 2/3/4 档 TQQQ 总仓位上限 15% / 20% / 30%（硬顶）。
+// 一档一批、两次升档至少隔 5 个交易日；SPY 200 日线走下坡降一档。第 0/1 档不开 TQQQ。
 import { useEffect, useState } from 'react';
 import type { DecisionAction } from './decisionAction';
 import { pollWhileVisible } from './pollWhileVisible';
@@ -16,18 +16,44 @@ export interface TqqqGateCondition {
   text: string;
 }
 
+export interface TqqqTier {
+  tier: number;
+  name: string;
+  spyDrawdownMinPct: number;
+  vixCloseMin: number | null;
+  tqqqCapPct: number;
+  qqqm: string;
+}
+
 export interface TqqqGate {
   state: 'open' | 'closed' | 'unknown';
+  mode?: 'ladder';
   reason?: string;
   asOf?: string | null;
-  config?: { maxWeightPct: number; batches: number; batchGapSessions: number; vixCloseMin: number; spyDrawdownMinPct: number };
+  config?: {
+    maxWeightPct: number;
+    batches: number;
+    batchGapSessions: number;
+    firstTqqqTier?: number;
+    slopeFloorPct?: number;
+    tiers?: TqqqTier[];
+  };
+  /** 当前允许的档位（已考虑一档一批的间隔） */
+  tier?: number;
+  tierName?: string;
+  /** 只按今天收盘读数算出的档位（已做 200 日线降档），可能比 tier 高（在等间隔） */
+  marketTier?: number;
+  rawTier?: number;
+  qqqm?: string;
+  /** 下面 conditions 对应的是哪一档 */
+  targetTier?: number;
   conditions?: TqqqGateCondition[];
   spy?: { close: number; high: number; highDate: string; drawdownPct: number; slopePct: number };
   vix?: { close: number };
   batchesUnlocked?: number;
   allowedWeightPct?: number;
   nextBatchInSessions?: number | null;
-  preview?: { vix: number; spy: number; drawdownPct: number; wouldOpen: boolean } | null;
+  preview?: { vix: number; spy: number; drawdownPct: number; tier?: number; wouldOpen: boolean } | null;
 }
 
 /**
@@ -81,7 +107,7 @@ export function tqqqRoom(gate: TqqqGate | null, metrics: PortfolioMetrics | null
   const heldValue = tqqqSharesValue(metrics);
   const allowedPct = gateIsOpen(gate) ? gate!.allowedWeightPct ?? 0 : 0;
   const allowedValue = (nav * allowedPct) / 100;
-  const maxPct = gate?.config?.maxWeightPct ?? 20;
+  const maxPct = gate?.config?.maxWeightPct ?? 30;
   const itchBuyValue = (nav * maxPct) / 100;
   return {
     nav,
@@ -96,28 +122,44 @@ export function tqqqRoom(gate: TqqqGate | null, metrics: PortfolioMetrics | null
   };
 }
 
+/** 「第 2 档（恐慌）」；读不到档位时给空串。 */
+export function tierLabel(gate: TqqqGate | null | undefined): string {
+  if (!gate || gate.tier === undefined) return '';
+  return `第 ${gate.tier} 档${gate.tierName ? `（${gate.tierName}）` : ''}`;
+}
+
 /**
- * 决策页 TQQQ 的标签由闸门说了算：关着就是「禁止开仓」，哪怕通道、Z、CNN 都说到买点；
- * 开着就写允许第几批。已经触发的卖出、数据核查类结论不覆盖。其他标的不动。
+ * 决策页 TQQQ 的标签由分档说了算：第 0/1 档就是「不开 TQQQ」，哪怕通道、Z、CNN 都说到买点；
+ * 第 2 档及以上写当前档位和上限。已经触发的卖出、数据核查类结论不覆盖。其他标的不动。
  */
-export function applyTqqqGate(action: DecisionAction, symbol: string, gate: TqqqGate | null): DecisionAction {
+export function applyTqqqGate(action: DecisionAction, symbol: string, gate: TqqqGate | null, limitNote: string | null = null): DecisionAction {
   if (symbol.trim().toUpperCase() !== 'TQQQ' || action.kind === 'sell') return action;
+  const label = tierLabel(gate);
+  // 分档开着，但总仓位 / Beta / 熊市视角卡住了：仍然不能买（总仓位和 Beta 优先于分档）
+  if (gateIsOpen(gate) && limitNote?.startsWith('现在不能买')) {
+    return {
+      kind: 'wait',
+      label: `${label} · 但现在不能买`,
+      reason: limitNote,
+      next: `分档允许 TQQQ 到 ${(gate!.allowedWeightPct ?? 0).toFixed(0)}%，但总仓位和 Beta 上限优先；先把仓位降下来，或者只加 QQQM`,
+      detail: action.detail,
+    };
+  }
   if (gateIsOpen(gate)) {
-    const batch = `第 ${gate!.batchesUnlocked}/${gate!.config?.batches ?? 3} 批`;
     return {
       kind: 'buy',
-      label: `闸门开 · 允许${batch}`,
-      reason: 'VIX 收盘、SPY 回撤、200 日线三个条件都满足',
-      next: `TQQQ 正股最多到总资产 ${(gate!.allowedWeightPct ?? 0).toFixed(1)}%，分批买，不一次买满`,
+      label: `${label} · TQQQ 上限 ${(gate!.allowedWeightPct ?? 0).toFixed(0)}%`,
+      reason: gate!.conditions?.map((item) => item.text).join('；') || 'SPY 回撤和 VIX 收盘到了 TQQQ 档位',
+      next: `这一档只买一批：TQQQ 正股最多到总资产 ${(gate!.allowedWeightPct ?? 0).toFixed(0)}%；升到下一档至少再隔 ${gate!.config?.batchGapSessions ?? 5} 个交易日${limitNote ? `；${limitNote}` : ''}`,
       detail: action.detail,
     };
   }
   const missing = gate?.conditions?.filter((item) => !item.met).map((item) => item.text) ?? [];
   return {
     kind: 'wait',
-    label: '闸门关闭 · 禁止开仓',
-    reason: missing.length ? missing.join('；') : gate?.reason || '闸门数据取不到，按关闭处理',
-    next: '只有 VIX 收盘 ≥ 36 且 SPY 回撤 ≥ 10% 才允许开仓；价格看起来再便宜也不买',
+    label: label ? `${label} · 不开 TQQQ` : '分档读不到 · 不开 TQQQ',
+    reason: missing.length ? `进第 ${gate?.targetTier ?? 2} 档还差：${missing.join('；')}` : gate?.reason || '分档数据取不到，按不开处理',
+    next: `QQQM ${gate?.qqqm ?? '只做定投'}；TQQQ 要等 SPY 跌 ≥ 10% 且 VIX 收盘 ≥ 30（第 2 档）`,
     detail: action.detail,
   };
 }

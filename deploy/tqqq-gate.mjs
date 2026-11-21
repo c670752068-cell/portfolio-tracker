@@ -1,33 +1,50 @@
-// TQQQ 开仓闸门（2026-11-21 用户定的规则）：只有 VIX 和 SPY 同时到位才允许开仓 TQQQ，
-// 其他任何情况都不允许。只提醒、只推送，不自动下单。
+// TQQQ 分档开仓（2026-11-21 用户定的规则，替换原来「VIX ≥ 36 才开」的一刀切闸门）。
+// 只提醒、只推送，不自动下单。
 //
-// 为什么不看 QQQ：QQQ 跌 10% 时 SPY 可能只跌 2～3%，这时候抄底三倍纳指，历史上
-// 2000-03 之后再跌 98%、2022-01 之后再跌 73%，2026-07 / 2026-11 这一轮也是这样。
+// 为什么改：一刀切闸门在 2026-11-20 因为 VIX 收盘 35.89 差 0.11 判「禁止」，而当天盘中已到 40.03；
+// 且牛市修正的 VIX 收盘峰值中位数约 36.5——36 当入场门槛，一半的牛市回调一股都买不到。
 //
-// 三个条件，全部按「完整收盘」判定（盘中冲高当天就回落的不算，见 VIX 年度高点报告）：
-//   1. VIX 收盘 ≥ 36        —— 2010 年以来 VIX 年度最高收盘的中位数约 36.45
-//   2. SPY 收盘离 52 周（252 个交易日）收盘高点回撤 ≥ 10%
-//   3. SPY 200 日均线没有明显下行（最近 20 个交易日变化 ≥ -0.5%）
-//      —— 过滤 2001-09 / 2002-07 / 2008-09 这种慢熊：闸门第一次打开后模拟 TQQQ 又跌了 57%～83%；
-//         同期 7 次牛市急跌（2010、2011、2015、2018-12、2020-02、2022-03、2025-04）这条都在 -0.2% 以上。
+// 为什么以 SPY 为主、VIX 为确认、不看 QQQ：QQQ 跌 10% 时 SPY 可能只跌 2～3%；
+// VIX 反映下跌的速度，不代表跌幅深度（2022 跌 −25% VIX 才 36，2025-04 跌 −19% VIX 到 52）。
 //
-// 分三批：闸门打开当天允许第 1 批；之后闸门仍开着、且距本轮第一次打开满 10 个交易日放开第 2 批，
-// 满 20 个交易日放开第 3 批。每批 = TQQQ 上限的 1/3。
-// 回测（1999–2026，QQQ×3 模拟 TQQQ）：一次性买满最深浮亏 -61%（2022-03），这样分批最深 -24%（2020-02）。
-// 样本只有 7 次，规则可能拟合了过去，只作纪律约束，不是收益承诺。
+// 五档（全部按完整收盘判定；SPY 回撤 = 离 52 周收盘高点）：
+//   0 平时     SPY 跌 < 5%                     QQQM 只做定投   TQQQ 不新开
+//   1 回调     SPY 跌 5–10%                    QQQM 可以加     TQQQ 不新开
+//   2 恐慌     SPY 跌 ≥ 10% 且 VIX ≥ 30        QQQM 可以加     TQQQ 总仓位 ≤ 15%
+//   3 深度恐慌 SPY 跌 ≥ 15% 且 VIX ≥ 36        QQQM 可以加     TQQQ 总仓位 ≤ 20%
+//   4 极端     SPY 跌 ≥ 20% 且 VIX ≥ 45        QQQM 可以加     TQQQ 总仓位 ≤ 30%（硬顶）
+// 第 3 档定 20%（不是 25%）是为了「第 4 档之前至少留 1/3 子弹」：30% 的 1/3 = 10% 留到极端时才用。
+//
+// 三条固定规则：
+//   · 一档一批：TQQQ 上限一次只升一档，两次升档之间至少隔 5 个交易日（一天跳两档也只放开一档）。
+//   · 200 日线保护：SPY 200 日线最近 20 个交易日变化 < −0.5%（在走下坡）→ 直接降一档。
+//   · 硬顶 30%：任何情况都不突破。
+// 已经持有的 TQQQ 不强制卖；档位下降后只是不能再加。
+
+export const TQQQ_TIERS = Object.freeze([
+  Object.freeze({ tier: 0, name: '平时', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投' }),
+  Object.freeze({ tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '可以加' }),
+  Object.freeze({ tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15, qqqm: '可以加' }),
+  Object.freeze({ tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加' }),
+  Object.freeze({ tier: 4, name: '极端', spyDrawdownMinPct: 20, vixCloseMin: 45, tqqqCapPct: 30, qqqm: '可以加' }),
+]);
 
 export const TQQQ_GATE_CONFIG = Object.freeze({
-  vixCloseMin: 36,
-  spyDrawdownMinPct: 10,
+  mode: 'ladder',
+  tiers: TQQQ_TIERS,
+  /** 第几档开始允许 TQQQ */
+  firstTqqqTier: 2,
   highWindow: 252,
   maWindow: 200,
   slopeLookback: 20,
   slopeFloorPct: -0.5,
-  // 账户里 TQQQ 正股市值最多占总资产的百分比（用户可改）
-  maxWeightPct: 20,
+  /** 硬顶：TQQQ 正股占总资产的绝对上限 */
+  maxWeightPct: 30,
+  /** TQQQ 档位数（第 2、3、4 档），给界面显示「第 n/3 批」 */
   batches: 3,
-  batchGapSessions: 10,
-  // 闸门关掉超过这么多个交易日，再打开就算新的一轮，分批重新从第 1 批算
+  /** 两次升档之间至少隔几个交易日 */
+  batchGapSessions: 5,
+  /** 连续这么多个交易日不在 TQQQ 档位，再进来就算新的一轮，从第 2 档重新升 */
   episodeResetSessions: 60,
 });
 
@@ -52,7 +69,18 @@ function mean(values, from, to) {
   return sum / (to - from + 1);
 }
 
-/** 第 i 个交易日（按完整收盘）的三个读数和闸门是否打开。数据不够返回 null。 */
+/** 只按 SPY 回撤和 VIX 算出的档位（还没做 200 日线降档）。 */
+export function rawTierFor(drawdownPct, vixClose, tiers = TQQQ_TIERS) {
+  let tier = 0;
+  for (const level of tiers) {
+    const spyOk = drawdownPct <= -level.spyDrawdownMinPct;
+    const vixOk = level.vixCloseMin === null || vixClose >= level.vixCloseMin;
+    if (spyOk && vixOk) tier = level.tier;
+  }
+  return tier;
+}
+
+/** 第 i 个交易日（按完整收盘）的读数和档位。数据不够返回 null。 */
 function readingAt(dates, spy, vix, index, config) {
   const { highWindow, maWindow, slopeLookback } = config;
   if (index < Math.max(highWindow - 1, maWindow - 1 + slopeLookback)) return null;
@@ -62,9 +90,9 @@ function readingAt(dates, spy, vix, index, config) {
   const ma = mean(spy, index - maWindow + 1, index);
   const maBefore = mean(spy, index - maWindow + 1 - slopeLookback, index - slopeLookback);
   const slopePct = (ma / maBefore - 1) * 100;
-  const vixOk = vix[index] >= config.vixCloseMin;
-  const spyOk = drawdownPct <= -config.spyDrawdownMinPct;
   const trendOk = slopePct >= config.slopeFloorPct;
+  const rawTier = rawTierFor(drawdownPct, vix[index], config.tiers);
+  const tier = trendOk ? rawTier : Math.max(0, rawTier - 1);
   return {
     date: dates[index],
     vixClose: vix[index],
@@ -75,88 +103,138 @@ function readingAt(dates, spy, vix, index, config) {
     drawdownPct,
     ma200: ma,
     slopePct,
-    vixOk,
-    spyOk,
     trendOk,
-    open: vixOk && spyOk && trendOk,
+    rawTier,
+    tier,
   };
 }
 
+function signed(value, digits = 2) {
+  return `${value >= 0 ? '+' : ''}${value.toFixed(digits)}`;
+}
+
 /**
- * 算闸门状态。spy / vix 都是完整收盘的日线 [{ date, close }]（不含今天没收完的那根）。
- * live 是可选的盘中报价 { vix, spy }，只用来提示「盘中已满足、等收盘确认」，不改变闸门。
+ * 逐日走一遍，算出每一天允许的 TQQQ 档位（考虑「一档一批、间隔 5 个交易日」和新一轮重置）。
+ * 返回每天的 { reading, unlockedTier, allowedTier, lastUnlockIndex }，回测脚本也用它。
  */
-export function evaluateTqqqGate({ spy = [], vix = [], live = null, config = TQQQ_GATE_CONFIG } = {}) {
+export function walkTqqqLadder({ spy = [], vix = [], config = TQQQ_GATE_CONFIG } = {}) {
   const spyRows = new Map(cleanSeries(spy));
   const vixRows = cleanSeries(vix).filter(([date]) => spyRows.has(date));
   const dates = vixRows.map(([date]) => date);
   const vixCloses = vixRows.map(([, close]) => close);
   const spyCloses = dates.map((date) => spyRows.get(date));
-  const last = dates.length - 1;
-  const current = last >= 0 ? readingAt(dates, spyCloses, vixCloses, last, config) : null;
-  if (!current) {
-    return { state: 'unknown', reason: '日线数据不足', config: { ...config }, asOf: dates[last] ?? null };
-  }
-
-  // 找本轮：从最近往回看，闸门打开的日子之间间隔不超过 episodeResetSessions 就算同一轮
+  const days = [];
+  const first = config.firstTqqqTier;
+  let unlocked = first - 1;
+  let lastUnlockIndex = null;
+  let lastTqqqIndex = null;
   let episodeStart = null;
-  let lastOpen = null;
-  for (let index = last; index >= 0; index -= 1) {
-    // 最近 episodeResetSessions 天都没开过 → 没有进行中的一轮
-    if (lastOpen === null && last - index > config.episodeResetSessions) break;
-    // 和本轮最早一次打开隔得太远 → 再往前是上一轮
-    if (episodeStart !== null && episodeStart - index > config.episodeResetSessions) break;
+  for (let index = 0; index < dates.length; index += 1) {
     const reading = readingAt(dates, spyCloses, vixCloses, index, config);
-    if (!reading) break;
-    if (reading.open) {
-      episodeStart = index;
-      lastOpen ??= index;
+    if (!reading) continue;
+    if (lastTqqqIndex !== null && index - lastTqqqIndex > config.episodeResetSessions) {
+      unlocked = first - 1;
+      lastUnlockIndex = null;
+      lastTqqqIndex = null;
+      episodeStart = null;
     }
+    if (reading.tier >= first) {
+      episodeStart ??= index;
+      const gapOk = lastUnlockIndex === null || index - lastUnlockIndex >= config.batchGapSessions;
+      if (reading.tier > unlocked && gapOk) {
+        unlocked += 1;
+        lastUnlockIndex = index;
+      }
+      lastTqqqIndex = index;
+    }
+    const allowedTier = reading.tier >= first ? Math.min(reading.tier, unlocked) : reading.tier;
+    days.push({ index, reading, unlockedTier: unlocked, allowedTier, lastUnlockIndex, episodeStart });
   }
-  const episodeActive = lastOpen !== null && last - lastOpen <= config.episodeResetSessions;
-  const sessionsSinceStart = episodeActive ? last - episodeStart : null;
-  const batchesUnlocked = current.open && sessionsSinceStart !== null
-    ? Math.min(config.batches, 1 + Math.floor(sessionsSinceStart / config.batchGapSessions))
-    : 0;
-  const allowedWeightPct = (config.maxWeightPct * batchesUnlocked) / config.batches;
-  const nextBatchInSessions = current.open && batchesUnlocked < config.batches
-    ? batchesUnlocked * config.batchGapSessions - sessionsSinceStart
+  return { dates, spyCloses, vixCloses, days };
+}
+
+/** 离下一档还差什么：三个条件（SPY 回撤、VIX 收盘、200 日线）。 */
+function nextTierConditions(current, config) {
+  const first = config.firstTqqqTier;
+  const top = config.tiers[config.tiers.length - 1].tier;
+  const targetTier = current.tier >= top ? top : Math.max(first, current.tier + 1);
+  const target = config.tiers[targetTier];
+  const spyMet = current.drawdownPct <= -target.spyDrawdownMinPct;
+  const vixMet = target.vixCloseMin === null || current.vixClose >= target.vixCloseMin;
+  return {
+    targetTier,
+    conditions: [
+      { id: 'spy', label: 'SPY 回撤', value: current.drawdownPct, threshold: -target.spyDrawdownMinPct, unit: '%', met: spyMet,
+        text: `SPY 离 52 周高点 ${current.drawdownPct.toFixed(1)}%（第 ${targetTier} 档要 ≤ -${target.spyDrawdownMinPct}%）` },
+      { id: 'vix', label: 'VIX 收盘', value: current.vixClose, threshold: target.vixCloseMin ?? 0, unit: '', met: vixMet,
+        text: `VIX 收盘 ${current.vixClose.toFixed(2)}（第 ${targetTier} 档要 ≥ ${target.vixCloseMin}）` },
+      { id: 'trend', label: 'SPY 200 日线', value: current.slopePct, threshold: config.slopeFloorPct, unit: '%', met: current.trendOk,
+        text: `SPY 200 日线 20 日变化 ${signed(current.slopePct)}%（低于 ${config.slopeFloorPct}% 按熊市降一档）` },
+    ],
+  };
+}
+
+/**
+ * 算当前档位。spy / vix 都是完整收盘的日线 [{ date, close }]（不含今天没收完的那根）。
+ * live 是可选的盘中报价 { vix, spy }，只用来提示「盘中已到更高档、等收盘确认」，不改变档位。
+ * state: 'open' = 当前允许持有/加到某个 TQQQ 上限（第 2 档及以上）；'closed' = 不开 TQQQ。
+ */
+export function evaluateTqqqGate({ spy = [], vix = [], live = null, config = TQQQ_GATE_CONFIG } = {}) {
+  const walk = walkTqqqLadder({ spy, vix, config });
+  const today = walk.days[walk.days.length - 1];
+  if (!today || today.index !== walk.dates.length - 1) {
+    return { state: 'unknown', reason: '日线数据不足', config: { ...config }, asOf: walk.dates[walk.dates.length - 1] ?? null };
+  }
+  const current = today.reading;
+  const first = config.firstTqqqTier;
+  const tierInfo = config.tiers[today.allowedTier];
+  const allowedWeightPct = tierInfo.tqqqCapPct;
+  const open = today.allowedTier >= first && allowedWeightPct > 0;
+  const pending = current.tier > today.allowedTier && current.tier >= first;
+  const nextBatchInSessions = pending && today.lastUnlockIndex !== null
+    ? Math.max(1, config.batchGapSessions - (today.index - today.lastUnlockIndex))
     : null;
+  const { targetTier, conditions } = nextTierConditions(current, config);
 
   let preview = null;
   const liveVix = finite(live?.vix);
   const liveSpy = finite(live?.spy);
   if (liveVix !== null && liveSpy !== null) {
     const liveDrawdownPct = (liveSpy / Math.max(current.spyHigh, liveSpy) - 1) * 100;
+    const liveRaw = rawTierFor(liveDrawdownPct, liveVix, config.tiers);
+    const liveTier = current.trendOk ? liveRaw : Math.max(0, liveRaw - 1);
     preview = {
       vix: liveVix,
       spy: liveSpy,
       drawdownPct: liveDrawdownPct,
-      wouldOpen: liveVix >= config.vixCloseMin && liveDrawdownPct <= -config.spyDrawdownMinPct && current.trendOk,
+      tier: liveTier,
+      wouldOpen: liveTier >= first && liveTier > current.tier,
     };
   }
 
   return {
-    state: current.open ? 'open' : 'closed',
+    state: open ? 'open' : 'closed',
+    mode: 'ladder',
     asOf: current.date,
     config: { ...config },
-    conditions: [
-      { id: 'vix', label: 'VIX 收盘', value: current.vixClose, threshold: config.vixCloseMin, unit: '', met: current.vixOk,
-        text: `VIX 收盘 ${current.vixClose.toFixed(2)}（要 ≥ ${config.vixCloseMin}）` },
-      { id: 'spy', label: 'SPY 回撤', value: current.drawdownPct, threshold: -config.spyDrawdownMinPct, unit: '%', met: current.spyOk,
-        text: `SPY 离 52 周高点 ${current.drawdownPct.toFixed(1)}%（要 ≤ -${config.spyDrawdownMinPct}%）` },
-      { id: 'trend', label: 'SPY 200 日线', value: current.slopePct, threshold: config.slopeFloorPct, unit: '%', met: current.trendOk,
-        text: `SPY 200 日线 20 日变化 ${current.slopePct >= 0 ? '+' : ''}${current.slopePct.toFixed(2)}%（不能低于 ${config.slopeFloorPct}%，否则按熊市不开）` },
-    ],
+    tier: today.allowedTier,
+    tierName: tierInfo.name,
+    marketTier: current.tier,
+    rawTier: current.rawTier,
+    qqqm: tierInfo.qqqm,
+    targetTier,
+    conditions,
     spy: {
       close: current.spyClose, high: current.spyHigh, highDate: current.spyHighDate,
       sessionsSinceHigh: current.sessionsSinceHigh, drawdownPct: current.drawdownPct,
       ma200: current.ma200, slopePct: current.slopePct,
     },
     vix: { close: current.vixClose },
-    episode: episodeActive ? { startDate: dates[episodeStart], sessionsSinceStart } : null,
-    batchesUnlocked,
-    allowedWeightPct,
+    episode: today.episodeStart !== null
+      ? { startDate: walk.dates[today.episodeStart], sessionsSinceStart: today.index - today.episodeStart }
+      : null,
+    batchesUnlocked: open ? today.allowedTier - first + 1 : 0,
+    allowedWeightPct: open ? allowedWeightPct : 0,
     nextBatchInSessions,
     preview,
   };
@@ -188,14 +266,12 @@ export function tqqqHoldings(positions = [], nav = null) {
   };
 }
 
-/** 一句话说明闸门状态，附在 QQQ 回撤、TQQQ 买点这类提醒后面。 */
+/** 一句话说明当前档位，附在 QQQ 回撤、TQQQ 买点这类提醒后面。 */
 export function tqqqGateNote(gate) {
-  if (!gate || gate.state === 'unknown') return 'TQQQ 闸门：数据不足，按关闭处理';
-  if (gate.state === 'open') {
-    return `TQQQ 闸门：开 · 已放开第 ${gate.batchesUnlocked}/${gate.config.batches} 批（上限 ${gate.allowedWeightPct.toFixed(1)}%）`;
-  }
-  const missing = gate.conditions.filter((item) => !item.met).map((item) => item.label).join('、');
-  return `TQQQ 闸门：关（${missing}未到）· 不开仓`;
+  if (!gate || gate.state === 'unknown') return 'TQQQ 分档：数据不足，按不开处理';
+  const head = `TQQQ 分档：第 ${gate.tier} 档（${gate.tierName}）`;
+  if (gate.state === 'open') return `${head} · TQQQ 上限 ${gate.allowedWeightPct.toFixed(0)}%`;
+  return `${head} · QQQM ${gate.qqqm}，不开 TQQQ`;
 }
 
 function money(value) {
@@ -205,45 +281,48 @@ function money(value) {
 }
 
 /**
- * 比较这一轮和上一轮的状态，产生要推送的事件。纯函数：给状态、返回事件和新状态。
- * state 存在提醒日志的 states.tqqqGate 里：{ lastState, lastUnlocked, shares, optionContracts, nearDay, overCap }。
- * 第一次运行（没有 lastState）只记状态、不推送，免得一上线就推一条「闸门关闭」。
+ * 比较这一轮和上一轮的档位，产生要推送的事件。纯函数：给状态、返回事件和新状态。
+ * state 存在提醒日志的 states.tqqqGate 里：{ lastTier, lastState, shares, optionContracts, nearDay, overCap }。
+ * 第一次运行（没有 lastTier，包括从旧闸门升级过来）只记状态、不推送。
  */
 export function tqqqGateEvents({ gate, holdings = null, state = {}, session = 'closed', day }) {
   const events = [];
   const next = { ...state };
   if (!gate || gate.state === 'unknown') return { events, state: next };
-  const first = state.lastState === undefined;
+  const first = state.lastTier === undefined;
   const conditionText = gate.conditions.map((item) => `${item.met ? '✅' : '❌'} ${item.text}`).join('\n');
+  const firstTqqq = gate.config.firstTqqqTier;
+  const budget = (pct) => (holdings?.nav ? `，约 ${money((holdings.nav * pct) / 100)}` : '');
 
-  if (!first && state.lastState !== gate.state) {
-    if (gate.state === 'open') {
-      const budget = holdings?.nav ? `，约 ${money((holdings.nav * gate.allowedWeightPct) / 100)}` : '';
+  if (!first && gate.tier !== state.lastTier) {
+    const up = gate.tier > state.lastTier;
+    if (up && gate.tier >= firstTqqq) {
       events.push({
-        kind: 'open', level: 'important', dedupe_key: `tqqq-gate:open:${gate.asOf}`,
-        text: `🟢 [收盘确认] TQQQ 开仓闸门打开 · 允许第 1 批：TQQQ 最多到总资产 ${gate.allowedWeightPct.toFixed(1)}%${budget}`,
-        detail: `${conditionText}\n第 2、3 批要等闸门仍开着且满 ${gate.config.batchGapSessions} / ${gate.config.batchGapSessions * 2} 个交易日。不自动下单。`,
+        kind: state.lastTier < firstTqqq ? 'open' : 'batch', level: 'important',
+        dedupe_key: `tqqq-gate:tier:${gate.tier}:${gate.asOf}`,
+        text: `🟢 [收盘确认] 进入第 ${gate.tier} 档（${gate.tierName}）· TQQQ 最多到总资产 ${gate.allowedWeightPct.toFixed(0)}%${budget(gate.allowedWeightPct)}`,
+        detail: `${conditionText}\n一档只买一批；下一档至少再隔 ${gate.config.batchGapSessions} 个交易日。\n买之前先看网站：总仓位上限和 Beta 上限优先于分档，任何一个超了都不能买；拿不准是不是熊市就只加 QQQM。不自动下单。`,
       });
-    } else {
+    } else if (!up && gate.tier < firstTqqq && state.lastTier >= firstTqqq) {
       events.push({
         kind: 'close', level: 'important', dedupe_key: `tqqq-gate:close:${gate.asOf}`,
-        text: '🔒 [收盘确认] TQQQ 开仓闸门关闭 · 从现在起不再开新仓',
+        text: `🔒 [收盘确认] 回到第 ${gate.tier} 档（${gate.tierName}）· 停止加 TQQQ，QQQM ${gate.qqqm}`,
+        detail: conditionText,
+      });
+    } else if (!up && gate.tier >= firstTqqq) {
+      events.push({
+        kind: 'tier_down', level: 'important', dedupe_key: `tqqq-gate:down:${gate.tier}:${gate.asOf}`,
+        text: `⬇️ [收盘确认] 降到第 ${gate.tier} 档（${gate.tierName}）· TQQQ 上限回到 ${gate.allowedWeightPct.toFixed(0)}%，超出部分不要再加`,
         detail: conditionText,
       });
     }
-  } else if (!first && gate.state === 'open' && gate.batchesUnlocked > (state.lastUnlocked ?? 0)) {
-    events.push({
-      kind: 'batch', level: 'important', dedupe_key: `tqqq-gate:batch:${gate.batchesUnlocked}:${gate.asOf}`,
-      text: `🟢 [收盘确认] TQQQ 第 ${gate.batchesUnlocked}/${gate.config.batches} 批放开 · 上限提高到总资产 ${gate.allowedWeightPct.toFixed(1)}%`,
-      detail: conditionText,
-    });
   }
 
-  // 盘中已经满足、还没收盘确认：提醒一次「等收盘」，不是买入信号
-  if (gate.state === 'closed' && session === 'regular' && gate.preview?.wouldOpen && state.nearDay !== day) {
+  // 盘中已经到更高档、还没收盘确认：提醒一次「等收盘」，不是买入信号
+  if (session === 'regular' && gate.preview?.wouldOpen && state.nearDay !== day) {
     events.push({
       kind: 'near', level: 'normal', dedupe_key: `tqqq-gate:near:${day}`,
-      text: `⏳ [盘中] TQQQ 闸门条件盘中已满足（VIX ${gate.preview.vix.toFixed(2)} · SPY ${gate.preview.drawdownPct.toFixed(1)}%）· 等收盘确认，现在不要买`,
+      text: `⏳ [盘中] 盘中已到第 ${gate.preview.tier} 档（VIX ${gate.preview.vix.toFixed(2)} · SPY ${gate.preview.drawdownPct.toFixed(1)}%）· 等收盘确认，现在不要买`,
     });
     next.nearDay = day;
   }
@@ -255,7 +334,7 @@ export function tqqqGateEvents({ gate, holdings = null, state = {}, session = 'c
       events.push({
         kind: 'violation', level: 'important',
         dedupe_key: `tqqq-gate:violation:${day}:${holdings.shares}:${holdings.optionContracts}`,
-        text: `⚠️ 闸门关闭期间加仓了 TQQQ：正股 ${state.shares ?? 0} → ${holdings.shares} 股，期权 ${state.optionContracts ?? 0} → ${holdings.optionContracts} 张`,
+        text: `⚠️ 第 ${gate.tier} 档不允许开 TQQQ，但加仓了：正股 ${state.shares ?? 0} → ${holdings.shares} 股，期权 ${state.optionContracts ?? 0} → ${holdings.optionContracts} 张`,
         detail: `${tqqqGateNote(gate)}\n${conditionText}`,
       });
     }
@@ -264,7 +343,7 @@ export function tqqqGateEvents({ gate, holdings = null, state = {}, session = 'c
     if (over && !state.overCap) {
       events.push({
         kind: 'over_cap', level: 'important', dedupe_key: `tqqq-gate:over:${day}`,
-        text: `⚠️ TQQQ 正股占总资产 ${holdings.weightPct.toFixed(1)}%，超过${gate.state === 'open' ? '当前批次' : ''}上限 ${limit.toFixed(1)}%`,
+        text: `⚠️ TQQQ 正股占总资产 ${holdings.weightPct.toFixed(1)}%，超过${gate.state === 'open' ? `第 ${gate.tier} 档` : '硬顶'}上限 ${limit.toFixed(0)}%`,
         detail: tqqqGateNote(gate),
       });
     }
@@ -273,6 +352,7 @@ export function tqqqGateEvents({ gate, holdings = null, state = {}, session = 'c
     next.optionContracts = holdings.optionContracts;
   }
 
+  next.lastTier = gate.tier;
   next.lastState = gate.state;
   next.lastUnlocked = gate.batchesUnlocked;
   next.asOf = gate.asOf;

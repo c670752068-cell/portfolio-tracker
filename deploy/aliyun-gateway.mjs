@@ -75,6 +75,7 @@ import { createOvernightQuoteStore, createOvernightQuotesRoute } from './overnig
 import { feedOutageReading, markQuoteFreshness, pickOvernightQuote } from './quote-freshness.mjs';
 import { portfolioDayLoss } from './portfolio-loss.mjs';
 import { evaluateTqqqGate, tqqqGateEvents, tqqqGateNote, tqqqHoldings } from './tqqq-gate.mjs';
+import { betaSymbolsFromPositions, computeBetaStats } from './portfolio-beta.mjs';
 import { buildDataSourceStatus, opendReadingForAlerts } from './data-sources.mjs';
 import { makeOpendProbe } from './opend-probe.mjs';
 import { createSectorRotationRoute } from './sector-rotation.mjs';
@@ -1026,6 +1027,37 @@ async function handleTqqqGateRoute(url, req, res) {
   return true;
 }
 
+// ── 持仓 Beta（口径见 portfolio-beta.mjs，照用户 Google 表格）──
+// 标的取最新持仓快照（正股 + 期权标的），日线和趋势图共用 5 年缓存；30 分钟内重复请求直接给缓存。
+let BETA_CACHE = { at: 0, key: '', value: null };
+async function loadPortfolioBeta() {
+  const positions = await readFile(join(PORTFOLIO_POSITIONS_ROOT, 'latest.json'), 'utf8')
+    .then(raw => JSON.parse(raw)?.payload?.positions).catch(() => []);
+  const symbols = betaSymbolsFromPositions(positions);
+  const key = symbols.join(',');
+  if (BETA_CACHE.value && BETA_CACHE.key === key && +new Date() - BETA_CACHE.at < 30 * 60_000) return BETA_CACHE.value;
+  const benchmark = await closedDailySeries('SPY');
+  const series = {};
+  for (const symbol of symbols) series[symbol] = await closedDailySeries(symbol).catch(() => []);
+  const value = computeBetaStats({ benchmark, series });
+  BETA_CACHE = { at: +new Date(), key, value };
+  return value;
+}
+
+async function handlePortfolioBetaRoute(url, req, res) {
+  if (url.pathname !== '/api/portfolio/beta') return false;
+  if (req.method !== 'GET') {
+    sendJson(res, 405, { error: { code: 'method_not_allowed', message: '持仓 Beta 只读' } });
+    return true;
+  }
+  try {
+    sendJson(res, 200, { beta: await loadPortfolioBeta() });
+  } catch (error) {
+    sendJson(res, 200, { beta: null, error: error instanceof Error ? error.message : 'Beta 计算失败' });
+  }
+  return true;
+}
+
 // 开闸 / 关闸 / 放开下一批 / 盘中满足等收盘 / 闸门关着却加仓 / 超上限：推手机并写进提醒日志。
 // 状态存在提醒日志的 states.tqqqGate，重启后接着比，第一次运行只记状态不推送。
 async function runTqqqGateAlerts({ gate, holdings, session, now }) {
@@ -1441,6 +1473,7 @@ const server = createServer(async (req, res) => {
   if (await handleIndexQuotesRoute(url, req, res)) return;
   if (await handleVolatilityRoute(url, req, res)) return;
   if (await handleTqqqGateRoute(url, req, res)) return;
+  if (await handlePortfolioBetaRoute(url, req, res)) return;
   if (await handlePanicRoute(url, req, res)) return;
   if (await handleOvernightQuotesRoute(url, req, res)) return;
   if (await handleDataSourcesRoute(url, req, res)) return;

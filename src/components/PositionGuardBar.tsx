@@ -55,7 +55,7 @@ export function PositionGuardBar({ guard, displayCurrency, rates }: {
       {guard.tqqqBlocked && (
         <p className="text-loss">
           {guard.tqqqRule === 'gate'
-            ? `TQQQ 闸门关闭：不能再加（现有正股 ${money(guard.tqqqShares)} · 期权 ${money(guard.tqqqOptions)}）`
+            ? `未到 TQQQ 档位（第 2 档起）：不能再加（现有正股 ${money(guard.tqqqShares)} · 期权 ${money(guard.tqqqOptions)}）`
             : `未到 SPY -5% 不允许持有 TQQQ：正股 ${money(guard.tqqqShares)} · 期权 ${money(guard.tqqqOptions)}`}
         </p>
       )}

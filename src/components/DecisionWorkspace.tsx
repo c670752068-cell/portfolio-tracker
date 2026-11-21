@@ -29,6 +29,8 @@ interface Props {
   onRefresh?: () => void;
   refreshState?: OneTapRefreshState;
   cooldownSeconds?: number;
+  /** TQQQ 三个上限里卡住的那条（App 算好传进来）；有值且是「不能买」时，TQQQ 标签改成等待 */
+  tqqqLimitNote?: string | null;
 }
 const EMPTY_HOLDINGS: readonly Holding[] = [];
 const FAVORITES = [ ['指数 / ETF', ['QQQ', 'DIA', 'VOO', 'TQQQ', 'XLK', 'MAGS']], ['个股', ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOG', 'META', 'TSLA', 'AVGO']] ] as const;
@@ -38,7 +40,7 @@ const DECISION_FILTERS = [
 ] as const;
 type DecisionFilter = typeof DECISION_FILTERS[number]['value'];
 
-export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading, error, onRefresh, refreshState, cooldownSeconds = 0, initialSymbol }: Props) {
+export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading, error, onRefresh, refreshState, cooldownSeconds = 0, initialSymbol, tqqqLimitNote = null }: Props) {
   const symbols = useMemo(() => [...new Set([...technicalPresetSymbols(snapshot, holdings), ...FAVORITES.flatMap(([, items]) => [...items])])], [snapshot, holdings]);
   const held = useMemo(() => heldTechnicalSymbols(holdings), [holdings]);
   const [selected, setSelected] = useState(initialSymbol && symbols.includes(initialSymbol) ? initialSymbol : symbols.includes('NVDA') ? 'NVDA' : symbols[0] ?? 'NDX');
@@ -154,8 +156,8 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
   }])), [symbols, selected, technicals, snapshot]);
   const selectedSma = indicators[selected]?.sma ?? smaIndicators();
   // TQQQ 的标签由开仓闸门说了算（关着就是「禁止开仓」），其他标的不受影响
-  const actions = Object.fromEntries(symbols.map(symbol => [symbol, applyTqqqGate(decisionAction(snapshot, symbol, held.has(symbol), indicators[symbol]?.sma, now), symbol, tqqqGate)]));
-  const selectedAction = actions[selected] ?? applyTqqqGate(decisionAction(snapshot, selected, held.has(selected), selectedSma, now), selected, tqqqGate);
+  const actions = Object.fromEntries(symbols.map(symbol => [symbol, applyTqqqGate(decisionAction(snapshot, symbol, held.has(symbol), indicators[symbol]?.sma, now), symbol, tqqqGate, tqqqLimitNote)]));
+  const selectedAction = actions[selected] ?? applyTqqqGate(decisionAction(snapshot, selected, held.has(selected), selectedSma, now), selected, tqqqGate, tqqqLimitNote);
   const row = getRow(selected);
   const selectedDashboard = dashboard?.symbol === selected ? dashboard : null;
   const points = selectedDashboard?.dashboard.series ?? [];
