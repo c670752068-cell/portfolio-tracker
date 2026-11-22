@@ -1064,8 +1064,16 @@ async function handlePortfolioBetaRoute(url, req, res) {
 let SHAME_CACHE = { at: 0, value: null };
 async function loadShameWall() {
   if (SHAME_CACHE.value && +new Date() - SHAME_CACHE.at < 30 * 60_000) return SHAME_CACHE.value;
+  // 和持仓接口一样：IBKR 对账晚一个交易日，用最新报价重算市值，浮亏才是今天的
   const positions = await readFile(join(PORTFOLIO_POSITIONS_ROOT, 'latest.json'), 'utf8')
-    .then(raw => JSON.parse(raw)?.payload?.positions).catch(() => []);
+    .then((raw) => {
+      const payload = JSON.parse(raw)?.payload;
+      try {
+        return estimatePositionValues(payload, Object.fromEntries(LIVE_QUOTES))?.positions ?? payload?.positions;
+      } catch {
+        return payload?.positions;
+      }
+    }).catch(() => []);
   const store = await readDecisionLog(PORTFOLIO_ALERTS_ROOT);
   const trades = Array.isArray(store?.trades) ? store.trades : [];
   const [spy, vix] = await Promise.all([closedDailySeries('SPY'), closedDailySeries('^VIX')]);
