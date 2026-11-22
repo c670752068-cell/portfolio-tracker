@@ -24,6 +24,30 @@ export function cboeHistoryUrl(item) {
   return `https://cdn-api.cboe.com/api/global/delayed_quotes/charts/historical/${item.cboe}.json`;
 }
 
+/**
+ * Cboe 每日收盘 CSV（2026-11 起旧的 delayed_quotes JSON 接口一律 403，这个还能用）。
+ * VIX 从 1990 年、VXN 从 2009 年、VXSMH 从 2025-09 起。
+ */
+export function cboeCsvUrl(item) {
+  return `https://cdn-api.cboe.com/api/global/us_indices/daily_prices/${item.key}_History.csv`;
+}
+
+/** 解析 Cboe CSV：DATE（MM/DD/YYYY）,OPEN,HIGH,LOW,CLOSE；只留最近一年，坏行丢掉。 */
+export function parseCboeCsv(text, now = new Date()) {
+  if (typeof text !== 'string' || !text) return [];
+  const since = new Date(+now - HISTORY_WINDOW_MS).toISOString().slice(0, 10);
+  const out = [];
+  for (const line of text.split(/\r?\n/).slice(1)) {
+    const cells = line.split(',');
+    const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec((cells[0] || '').trim());
+    if (!match) continue;
+    const date = `${match[3]}-${match[1]}-${match[2]}`;
+    const close = finite(cells[4]);
+    if (date >= since && close !== null && close > 0) out.push({ date, close });
+  }
+  return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
 /** Cboe 的 _VIX 有三十多年、上万行：解析完只留最近一年，不把整份留在内存里。 */
 export function parseCboeHistory(body, now = new Date()) {
   const rows = Array.isArray(body?.data) ? body.data : [];

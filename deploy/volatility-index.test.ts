@@ -274,3 +274,25 @@ describe('对应 ETF 的 ±1.5σ 通道', () => {
     expect(next.items[0].underlying.z_score).toBe(-0.4);
   });
 });
+
+describe('Cboe 每日 CSV（旧 JSON 接口 403 之后改用）', () => {
+  it('地址按 key 拼；解析 MM/DD/YYYY，只留最近一年，坏行丢掉，按日期排好', async () => {
+    const { cboeCsvUrl, parseCboeCsv } = await import('./volatility-index.mjs');
+    expect(cboeCsvUrl({ key: 'VIX' })).toBe('https://cdn-api.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv');
+    const csv = [
+      'DATE,OPEN,HIGH,LOW,CLOSE',
+      '01/02/1990,17.24,17.24,17.24,17.24',
+      '11/20/2026,28.63,40.03,26.94,35.89',
+      '11/19/2026,25,29,24,28.44',
+      'bad,row',
+      '11/18/2026,1,1,1,abc',
+      '',
+    ].join('\n');
+    expect(parseCboeCsv(csv, new Date('2026-11-22T00:00:00Z'))).toEqual([
+      { date: '2026-11-19', close: 28.44 },
+      { date: '2026-11-20', close: 35.89 },
+    ]);
+    expect(parseCboeCsv('', new Date())).toEqual([]);
+    expect(parseCboeCsv(null, new Date())).toEqual([]);
+  });
+});

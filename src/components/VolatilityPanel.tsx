@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { CartesianGrid, Line, LineChart, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { easternText } from '../alertLog';
 import { changeText } from '../indexQuotes';
 import { CountUpText } from './CountUpText';
 import {
-  VOLATILITY_DEFAULT_KEY, buySignal, latestQuoteTime, lowerBandGap, pickVolatilityItem, pointBuyState, useVolatility,
-  volatilityBuyLine,
+  VIX_TIER_LINES, VOLATILITY_DEFAULT_KEY, buySignal, latestQuoteTime, lowerBandGap, nextVixTierLine, orderVolatilityItems,
+  pickVolatilityItem, pointBuyState, useVolatility, volatilityBuyLine,
   type BuyState, type VolatilityData, type VolatilityItem, type VolatilityPoint,
 } from '../volatilityIndex';
 
@@ -71,6 +71,8 @@ function buyDot(line: number | null) {
 function VolatilityChart({ item }: { item: VolatilityItem }) {
   const buyLine = volatilityBuyLine(item.key);
   const etf = item.underlying?.symbol ?? null;
+  const tiered = item.key === 'VIX';
+  const next = tiered ? nextVixTierLine(item.price) : null;
   if (item.series.length === 0) {
     return <p className="flex items-center justify-center text-[11px] text-ink-muted" style={{ height: CHART_HEIGHT }}>走势暂无</p>;
   }
@@ -91,7 +93,32 @@ function VolatilityChart({ item }: { item: VolatilityItem }) {
             labelFormatter={(value) => `日期 ${value}`}
           />
           <Line type="linear" dataKey="close" stroke="var(--color-ink-primary)" strokeWidth={1.5} dot={buyDot(buyLine)} isAnimationActive={false} />
-          {buyLine !== null && (
+          {/* VIX：和首页分档一致的三条虚线（30 / 36 / 45），线与线之间淡淡上色，下一档加粗 */}
+          {tiered && VIX_TIER_LINES.map((line, index) => (
+            <ReferenceArea
+              key={`band-${line.value}`}
+              y1={line.value}
+              y2={VIX_TIER_LINES[index + 1]?.value ?? line.value + 15}
+              fill={line.color}
+              fillOpacity={0.07}
+              ifOverflow="hidden"
+            />
+          ))}
+          {tiered && VIX_TIER_LINES.map((line) => {
+            const isNext = next?.value === line.value;
+            return (
+              <ReferenceLine
+                key={`tier-${line.value}`}
+                y={line.value}
+                stroke={line.color}
+                strokeWidth={isNext ? 2 : 1}
+                strokeDasharray={isNext ? '6 3' : '4 4'}
+                ifOverflow="extendDomain"
+                label={{ value: `${isNext ? '下一档 · ' : ''}第${line.tier}档 ${line.value}`, fill: line.color, fontSize: 10, fontWeight: isNext ? 700 : 400, position: 'insideTopLeft' }}
+              />
+            );
+          })}
+          {!tiered && buyLine !== null && (
             <ReferenceLine
               y={buyLine}
               stroke="var(--color-loss)"
@@ -113,7 +140,8 @@ export function VolatilityPanel({ data, stale, failed = false }: {
   failed?: boolean;
 }) {
   const [selectedKey, setSelectedKey] = useState(VOLATILITY_DEFAULT_KEY);
-  const current = pickVolatilityItem(data?.items ?? [], selectedKey);
+  const items = orderVolatilityItems(data?.items ?? []);
+  const current = pickVolatilityItem(items, selectedKey);
   if (!data || !current) {
     return (
       <section
@@ -134,7 +162,7 @@ export function VolatilityPanel({ data, stale, failed = false }: {
   return (
     <section data-volatility-panel="true" aria-label="恐慌指数" className="space-y-1.5">
       <div className="grid grid-cols-3 gap-1.5">
-        {data.items.map((item) => {
+        {items.map((item) => {
           const selected = item.key === current.key;
           const line = volatilityBuyLine(item.key);
           const state = buySignal(item);
@@ -180,7 +208,21 @@ export function VolatilityPanel({ data, stale, failed = false }: {
             <strong className={`font-semibold ${currentBuy ? 'text-loss' : 'text-ink-primary'}`}>{currentStatus}</strong>
           )}
         </p>
+        {current.key === 'VIX' && current.price !== null && (() => {
+          const next = nextVixTierLine(current.price);
+          return (
+            <p data-vix-next-tier className="px-1.5 text-[11px] font-semibold tabular-nums" style={{ color: next?.color ?? '#991b1b' }}>
+              {next
+                ? `下一档：VIX ≥ ${next.value}（第 ${next.tier} 档 · ${next.name}）· 还差 ${(next.value - current.price).toFixed(2)}`
+                : `VIX ${current.price.toFixed(2)} 已在第 4 档线（45）之上`}
+              <span className="ml-2 font-normal text-ink-muted">还要 SPY 回撤同时到位，见首页分档</span>
+            </p>
+          );
+        })()}
         <VolatilityChart item={current} />
+        {current.key === 'VIX' && (
+          <p className="px-1.5 pt-0.5 text-[10px] text-ink-muted">虚线 = 首页 TQQQ 分档的 VIX 线：30 第 2 档 · 36 第 3 档 · 45 第 4 档</p>
+        )}
         {currentLine !== null && currentEtf !== null && (
           <p className="px-1.5 pt-0.5 text-[10px] text-ink-muted">
             <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-loss align-middle" />

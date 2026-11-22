@@ -68,7 +68,7 @@ import { feedStateReading, monitorSymbols, nearBreakoutReading, runRealtimeTick,
 import { quietSummaryEvent, realtimeDefaults } from './realtime-push.mjs';
 import { createIndexQuotesCache, createIndexQuotesRoute, parseIndexQuote } from './index-quotes.mjs';
 import {
-  cboeHistoryUrl, channelFromDashboard, createVolatilityCache, createVolatilityRoute, parseCboeHistory,
+  cboeCsvUrl, cboeHistoryUrl, channelFromDashboard, createVolatilityCache, createVolatilityRoute, parseCboeCsv, parseCboeHistory,
 } from './volatility-index.mjs';
 import { createPanicCache, createPanicRoute, panicDailyUrl, parseDailyCloses } from './panic-drop.mjs';
 import { createOvernightQuoteStore, createOvernightQuotesRoute } from './overnight-quotes.mjs';
@@ -717,6 +717,26 @@ function asNumber(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function getTextOverIpv4(url, headers, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const request = httpsGet(url, { headers, family: 4, timeout: timeoutMs }, (response) => {
+      const parts = [];
+      response.on('data', (part) => parts.push(part));
+      response.on('error', reject);
+      response.on('end', () => {
+        const text = Buffer.concat(parts).toString('utf8');
+        if ((response.statusCode || 500) < 200 || (response.statusCode || 500) >= 300) {
+          reject(new Error(`HTTP ${response.statusCode || 500}: ${text.slice(0, 160)}`));
+          return;
+        }
+        resolve(text);
+      });
+    });
+    request.on('timeout', () => request.destroy(new Error(`请求超过 ${Math.round(timeoutMs / 1000)} 秒`)));
+    request.on('error', reject);
+  });
+}
+
 function getJsonOverIpv4(url, headers, timeoutMs) {
   return new Promise((resolve, reject) => {
     const request = httpsGet(url, { headers, family: 4, timeout: timeoutMs }, (response) => {
@@ -914,11 +934,23 @@ const handleVolatilityRoute = createVolatilityRoute({
       { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
       8_000,
     )),
-    fetchHistory: async (item) => parseCboeHistory(await getJsonOverIpv4(
-      cboeHistoryUrl(item),
-      { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
-      15_000,
-    )),
+    // 日线：先 Cboe 每日 CSV（旧 JSON 接口 2026-11 起 403）；再试旧 JSON；都不行用 Yahoo 日线（VXSMH 在 Yahoo 只有一天）
+    fetchHistory: async (item) => {
+      try {
+        const rows = parseCboeCsv(await getTextOverIpv4(cboeCsvUrl(item), { Accept: 'text/csv', 'User-Agent': 'Mozilla/5.0' }, 15_000));
+        if (rows.length > 20) return rows;
+      } catch (error) {
+        console.warn(`cboe csv failed: ${item.key} ${error instanceof Error ? error.message : String(error)}`);
+      }
+      try {
+        const rows = parseCboeHistory(await getJsonOverIpv4(cboeHistoryUrl(item), { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' }, 15_000));
+        if (rows.length > 20) return rows;
+      } catch { /* 旧接口多半 403，忽略 */ }
+      const since = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
+      const rows = (await closedDailySeries(item.symbol)).filter((row) => row.date >= since);
+      if (rows.length > 20) return rows;
+      throw new Error(`${item.key} 日线三个来源都取不到`);
+    },
     // 对应 ETF（SMH / QQQ / SPY）的 ±1.5σ 通道：和趋势图共用同一份日线缓存
     fetchChannel: async (symbol) => channelFromDashboard(await loadDashboard(symbol)),
   }),

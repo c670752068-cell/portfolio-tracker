@@ -4,7 +4,34 @@ import { pollWhileVisible } from './pollWhileVisible';
 import { VIX_UNLOCK } from './positionGuard';
 import { getServerVolatilityUrl } from './runtimeConfig';
 
-export const VOLATILITY_DEFAULT_KEY = 'VXSMH';
+// VIX（标普）最重要，排第一、默认选中（2026-11-22 用户要求）
+export const VOLATILITY_DEFAULT_KEY = 'VIX';
+export const VOLATILITY_DISPLAY_ORDER: readonly string[] = ['VIX', 'VXN', 'VXSMH'];
+
+/** 按 VIX → VXN → VXSMH 排；不认识的放最后，保持原顺序。 */
+export function orderVolatilityItems<T extends { key: string }>(items: readonly T[]): T[] {
+  const rank = (key: string) => {
+    const index = VOLATILITY_DISPLAY_ORDER.indexOf(key);
+    return index === -1 ? VOLATILITY_DISPLAY_ORDER.length : index;
+  };
+  return [...items].sort((a, b) => rank(a.key) - rank(b.key));
+}
+
+/**
+ * VIX 图上的分档虚线，和首页 TQQQ 分档一致（deploy/tqqq-gate.mjs 的 TQQQ_TIERS）：
+ * 第 2 档 VIX ≥ 30、第 3 档 ≥ 36、第 4 档 ≥ 45（还要 SPY 回撤 10/15/20% 同时满足）。
+ */
+export const VIX_TIER_LINES: ReadonlyArray<{ value: number; tier: number; name: string; color: string }> = [
+  { value: 30, tier: 2, name: '恐慌', color: '#f97316' },
+  { value: 36, tier: 3, name: '深度恐慌', color: '#dc2626' },
+  { value: 45, tier: 4, name: '极端', color: '#991b1b' },
+];
+
+/** 现价之上的第一条分档线（下一档）；已经在最高档之上返回 null。 */
+export function nextVixTierLine(price: number | null) {
+  if (price === null) return null;
+  return VIX_TIER_LINES.find((line) => line.value > price) ?? null;
+}
 export const VOLATILITY_REFRESH_MS = 60_000;
 export const VOLATILITY_STALE_MS = 300_000;
 // VXSMH 的两条线：2025-09 到 2026-11 共 288 个交易日的分布，55 和长期看 VIX 25 一样罕见。

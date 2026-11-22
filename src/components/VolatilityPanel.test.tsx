@@ -15,6 +15,7 @@ vi.mock('recharts', () => {
     Tooltip: nothing,
     XAxis: nothing,
     YAxis: nothing,
+    ReferenceArea: ({ y1, y2 }: { y1: number; y2: number }) => <g data-band={`${y1}-${y2}`} />,
     ReferenceLine: ({ y, stroke, strokeDasharray, ifOverflow, label }: {
       y: number; stroke: string; strokeDasharray: string; ifOverflow: string; label: { value: ReactNode };
     }) => <g data-buy-line={y} data-stroke={stroke} data-dash={strokeDasharray} data-overflow={ifOverflow}>{label.value}</g>,
@@ -59,14 +60,29 @@ describe('日志页的恐慌指数', () => {
     expect(html).toMatch(/text-gain[^>]*>-2\.50%/);
   });
 
-  it('默认看 VXSMH 一年日线，按钮标明选中', () => {
+  it('VIX 标普排第一、默认看它的一年日线，按钮标明选中', () => {
     const html = render();
 
-    expect(html).toContain('data-volatility-chart="VXSMH"');
-    expect(html).toContain('VXSMH 半导体恐慌指数 · 一年日线');
-    expect(html).toMatch(/aria-pressed="true"[^>]*data-volatility-symbol="VXSMH"/);
-    expect(html).toMatch(/aria-pressed="false"[^>]*data-volatility-symbol="VXN"/);
+    expect(html.indexOf('data-volatility-symbol="VIX"')).toBeLessThan(html.indexOf('data-volatility-symbol="VXN"'));
+    expect(html.indexOf('data-volatility-symbol="VXN"')).toBeLessThan(html.indexOf('data-volatility-symbol="VXSMH"'));
+    expect(html).toContain('data-volatility-chart="VIX"');
+    expect(html).toContain('VIX 标普恐慌指数 · 一年日线');
+    expect(html).toMatch(/aria-pressed="true"[^>]*data-volatility-symbol="VIX"/);
+    expect(html).toMatch(/aria-pressed="false"[^>]*data-volatility-symbol="VXSMH"/);
     expect(html).toContain('recharts');
+  });
+
+  it('VIX 图：画首页分档的三条虚线 30 / 36 / 45，下一档加粗并写还差多少', () => {
+    const vix = { ...data, items: [item({ key: 'VIX', name: '标普', symbol: '^VIX', price: 35.89 })] };
+    const html = render({ data: vix });
+
+    for (const value of [30, 36, 45]) expect(html).toContain(`data-buy-line="${value}"`);
+    expect(html).toContain('下一档 · 第3档 36');
+    expect(html).toContain('第2档 30');
+    expect(html).toContain('第4档 45');
+    expect(html).not.toContain('买点 25');
+    expect(html).toContain('下一档：VIX ≥ 36（第 3 档 · 深度恐慌）· 还差 0.11');
+    expect(html).toContain('data-band="30-36"');
   });
 
   it('标明数据时间和来源', () => {
@@ -100,8 +116,8 @@ describe('日志页的恐慌指数', () => {
   describe('买点线', () => {
     const only = (overrides: Partial<VolatilityItem>) => ({ ...data, items: [item(overrides)] });
 
-    it('走势图上有一条横着的虚线，标明买点数值', () => {
-      const html = render();
+    it('走势图上有一条横着的虚线，标明买点数值（VXSMH / VXN 保留原来的买点线）', () => {
+      const html = render({ data: only({}) });
 
       expect(html).toContain('data-buy-line="55"');
       expect(html).toContain('data-dash="5 5"');

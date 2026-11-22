@@ -121,3 +121,16 @@ describe('价格优先：恐慌到线还要 ETF 击穿通道下沿才算买点',
     expect(pointBuyState({ date: '2026-04-07', close: 62, z: -1.9 }, null)).toBeNull();
   });
 });
+
+describe('排序和 VIX 分档线', () => {
+  it('VIX → VXN → VXSMH；下一档按现价往上找', async () => {
+    const { orderVolatilityItems, nextVixTierLine, VOLATILITY_DEFAULT_KEY } = await import('./volatilityIndex');
+    expect(VOLATILITY_DEFAULT_KEY).toBe('VIX');
+    expect(orderVolatilityItems([{ key: 'VXSMH' }, { key: 'VXN' }, { key: 'VIX' }]).map((i) => i.key)).toEqual(['VIX', 'VXN', 'VXSMH']);
+    expect(nextVixTierLine(20)?.value).toBe(30);
+    expect(nextVixTierLine(35.89)?.value).toBe(36);
+    expect(nextVixTierLine(40)?.value).toBe(45);
+    expect(nextVixTierLine(50)).toBeNull();
+    expect(nextVixTierLine(null)).toBeNull();
+  });
+});
