@@ -1,0 +1,245 @@
+// TQQQ 分档与仓位模块的数据整理（2026-11-22 按 ChatGPT 设计稿重做）：
+// 买入状态（TQQQ / QQQM / 期权）、当前总仓位、市场位置（SPY / VIX 刻度尺、五档）、情景亏损。
+// 只做计算，不画界面；界面在 components/TqqqLadderPanel.tsx。
+import type { PortfolioBeta } from './portfolioBeta';
+import type { PositionGuard } from './positionGuard';
+import { gateIsOpen, type TqqqGate, type TqqqTier } from './tqqqGate';
+import type { TqqqLimits } from './tqqqLimits';
+import type { PortfolioMetrics } from './types';
+
+/** 五档颜色：平静 → 紧张 → 恐慌 → 深度恐慌 → 极端（浅色、深色都看得清） */
+export const TIER_COLORS = ['#a8a8b8', '#e2a93b', '#ea7f3c', '#dc5a63', '#9f3352'] as const;
+
+export const FALLBACK_TIERS: TqqqTier[] = [
+  { tier: 0, name: '平时', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投', optionsShare: 0 },
+  { tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '可以加', optionsShare: 0 },
+  { tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15, qqqm: '可以加', optionsShare: 0.5 },
+  { tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加', optionsShare: 1 },
+  { tier: 4, name: '极端', spyDrawdownMinPct: 20, vixCloseMin: 45, tqqqCapPct: 30, qqqm: '可以加', optionsShare: 1 },
+];
+
+export interface Decision {
+  key: 'TQQQ' | 'QQQM' | '期权';
+  allowed: boolean;
+  /** 「最多 $X」或原因；金额单独给，界面加粗 */
+  detail: string;
+  amount: number | null;
+}
+
+export interface TierDetail {
+  index: number;
+  name: string;
+  /** current = 现在这一档；next = 下一档；other */
+  role: 'current' | 'next' | 'other';
+  spyGap: string;
+  spyTarget: string;
+  vixGap: string;
+  vixTarget: string;
+  tqqqRoom: number;
+  tqqqNote: string;
+}
+
+export interface RulerTick { at: number; label: string; price?: string }
+
+export interface LadderModel {
+  ready: boolean;
+  tier: number | null;
+  tierName: string;
+  tiers: TqqqTier[];
+  asOf: string | null;
+  /** 总仓位或 Beta 卡住时的原因（空串 = 没卡住） */
+  blocked: string;
+  decisions: Decision[];
+  pauseNote: boolean;
+  position: {
+    pct: number; capPct: number | null; over: boolean; deltaPts: number; overValue: number; roomValue: number;
+    nav: number; tqqqPct: number; tqqqValue: number; tqqqOptionValue: number; qqqmPct: number;
+    optionCostPct: number; optionCapPct: number; optionOver: boolean; optionOverValue: number; optionCost: number;
+    cnn: number | null; signalVix: number | null; panicOpen: boolean | null;
+  } | null;
+  beta: { value: number; cap: number | null; atCap: boolean } | null;
+  market: {
+    spy: number; spyHigh: number; spyHighDate: string; drawdownPct: number; slopePct: number; trendOk: boolean;
+    vix: number; spyMarker: number; vixMarker: number; spyTicks: RulerTick[]; vixTicks: RulerTick[];
+  } | null;
+  /** 默认展开哪一档：下一档；已在最高档就看当前档 */
+  defaultTier: number;
+  /** 收盘已到更高档、在等间隔 / 盘中已到更高档：一句话提醒 */
+  notes: string[];
+  /** 算各档额度用的中间量 */
+  ctx: { positionRoom: number; betaRoom: number; tqqqValue: number; nav: number; limits: TqqqLimits | null; blocked: string };
+}
+
+const SPY_RULER_MAX = 25;
+const VIX_RULER = [15, 50] as const;
+const money2 = (v: number) => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const pct1 = (v: number) => `${v.toFixed(1)}%`;
+
+function heldValue(metrics: PortfolioMetrics | null, symbol: string): number {
+  return metrics?.holdingsMetrics
+    .filter((m) => m.holding.assetType !== 'option' && m.holding.symbol.trim().toUpperCase() === symbol)
+    .reduce((sum, m) => sum + Math.abs(m.marketValue), 0) ?? 0;
+}
+
+function tqqqOptionValue(metrics: PortfolioMetrics | null): number {
+  return metrics?.holdingsMetrics
+    .filter((m) => m.holding.assetType === 'option' && (m.holding.option?.underlying ?? m.holding.symbol).trim().toUpperCase().startsWith('TQQQ'))
+    .reduce((sum, m) => sum + Math.abs(m.marketValue), 0) ?? 0;
+}
+
+export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta, bearMode = false }: {
+  gate: TqqqGate | null;
+  metrics: PortfolioMetrics | null;
+  guard: PositionGuard | null;
+  beta: PortfolioBeta | null;
+  limits: TqqqLimits | null;
+  tqqqBeta: number | null;
+  bearMode?: boolean;
+}): LadderModel {
+  const tiers = gate?.config?.tiers ?? FALLBACK_TIERS;
+  const tier = gate && gate.state !== 'unknown' && gate.tier !== undefined ? gate.tier : null;
+  const nav = metrics?.totalValue ?? 0;
+  const tqqqValue = heldValue(metrics, 'TQQQ');
+
+  // ── 总仓位、Beta：优先于分档 ──
+  const capPct = guard?.capPct ?? null;
+  const posOver = guard !== null && capPct !== null && guard.positionPct > capPct + 1e-9;
+  const posAtCap = guard !== null && capPct !== null && guard.positionPct >= capPct - 1e-9;
+  const betaAtCap = beta !== null && beta.cap !== null && beta.beta >= beta.cap - 0.005;
+  let blocked = '';
+  if (posAtCap) blocked = posOver ? '总仓位已超' : '总仓位到上限';
+  else if (betaAtCap) blocked = 'Beta 到上限';
+  const positionRoom = guard && capPct !== null ? Math.max(0, ((capPct - guard.positionPct) / 100) * nav) : 0;
+  const betaRoom = beta && beta.cap !== null && tqqqBeta && tqqqBeta > 0 ? Math.max(0, ((beta.cap - beta.beta) / tqqqBeta) * nav) : 0;
+
+  // ── 三个买入状态 ──
+  const optionLine = guard?.options.total ?? null;
+  const share = tier !== null ? tiers.find((t) => t.tier === tier)?.optionsShare ?? 0 : 0;
+  const optionRoom = optionLine ? Math.max(0, optionLine.limitValue * share - optionLine.value) : 0;
+  const tqqqAllowed = gateIsOpen(gate) && limits !== null && !limits.pending && limits.room > 0;
+  const bindingLabel = limits?.lines.find((l) => l.kind === limits.binding)?.label;
+  let tqqqDetail: string;
+  if (tqqqAllowed) tqqqDetail = '最多';
+  else if (blocked) tqqqDetail = blocked;
+  else if (limits?.pending) tqqqDetail = '总仓位、Beta 核对中';
+  else if (bearMode) tqqqDetail = '熊市视角不开';
+  else if (!gateIsOpen(gate)) tqqqDetail = '分档未开放';
+  else tqqqDetail = bindingLabel ? `${bindingLabel}额度用尽` : '分档额度用尽';
+  const qqqmTierText = tier !== null ? tiers.find((t) => t.tier === tier)?.qqqm ?? '' : '';
+  const qqqmAllowed = !blocked && tier !== null;
+  const optionsAllowed = !blocked && !bearMode && share > 0 && !(optionLine?.overLimit ?? false) && optionRoom > 0;
+  let optionDetail: string;
+  if (optionLine?.overLimit) optionDetail = '期权预算已超';
+  else if (optionsAllowed) optionDetail = '预算余';
+  else if (blocked) optionDetail = blocked;
+  else if (bearMode) optionDetail = '熊市视角不买';
+  else if (share <= 0) optionDetail = '分档未开放';
+  else optionDetail = '本档预算用尽';
+  const decisions: Decision[] = [
+    { key: 'TQQQ', allowed: tqqqAllowed, detail: tqqqDetail, amount: tqqqAllowed ? limits!.room : null },
+    { key: 'QQQM', allowed: qqqmAllowed, detail: blocked || (qqqmTierText === '只做定投' ? '只做定投' : '仓位、Beta 有余'), amount: null },
+    { key: '期权', allowed: optionsAllowed, detail: optionDetail, amount: optionsAllowed ? optionRoom : null },
+  ];
+
+  // ── 市场位置：刻度尺 ──
+  let market: LadderModel['market'] = null;
+  if (gate?.spy && gate.vix) {
+    const spyTicks: RulerTick[] = tiers.map((t) => ({
+      at: (t.spyDrawdownMinPct / SPY_RULER_MAX) * 100,
+      label: t.spyDrawdownMinPct ? `−${t.spyDrawdownMinPct}%` : '0%',
+      price: money2(gate.spy!.high * (1 - t.spyDrawdownMinPct / 100)),
+    }));
+    spyTicks.push({ at: 100, label: `−${SPY_RULER_MAX}%` });
+    const vixTicks: RulerTick[] = [20, 30, 36, 45].map((v) => ({ at: ((v - VIX_RULER[0]) / (VIX_RULER[1] - VIX_RULER[0])) * 100, label: String(v) }));
+    const clamp = (v: number) => Math.max(0, Math.min(100, v));
+    const trend = gate.conditions?.find((c) => c.id === 'trend');
+    market = {
+      spy: gate.spy.close, spyHigh: gate.spy.high, spyHighDate: gate.spy.highDate,
+      drawdownPct: -gate.spy.drawdownPct, slopePct: gate.spy.slopePct, trendOk: trend?.met !== false,
+      vix: gate.vix.close,
+      spyMarker: clamp((-gate.spy.drawdownPct / SPY_RULER_MAX) * 100),
+      vixMarker: clamp(((gate.vix.close - VIX_RULER[0]) / (VIX_RULER[1] - VIX_RULER[0])) * 100),
+      spyTicks, vixTicks,
+    };
+  }
+
+  const notes: string[] = [];
+  if (gate?.marketTier !== undefined && tier !== null && gate.marketTier > tier) {
+    notes.push(`收盘已到第 ${gate.marketTier} 档，${gate.nextBatchInSessions != null ? `再过 ${gate.nextBatchInSessions} 个交易日` : '满间隔后'}才放开`);
+  }
+  if (gate?.preview?.wouldOpen) {
+    notes.push(`盘中已到${gate.preview.tier !== undefined ? `第 ${gate.preview.tier} 档` : '更高一档'}，等收盘确认，现在不要买`);
+  }
+
+  const optionCapPct = optionLine ? optionLine.cap * 100 : 5;
+  return {
+    ready: tier !== null && market !== null,
+    tier,
+    tierName: tier !== null ? tiers.find((t) => t.tier === tier)?.name ?? '' : '',
+    tiers,
+    asOf: gate?.asOf ?? null,
+    blocked,
+    decisions,
+    pauseNote: posOver,
+    position: guard && capPct !== null && nav > 0 ? {
+      pct: guard.positionPct, capPct, over: posOver,
+      deltaPts: Math.abs(guard.positionPct - capPct),
+      overValue: guard.overValue ?? 0,
+      roomValue: positionRoom,
+      nav, tqqqPct: (tqqqValue / nav) * 100, tqqqValue, tqqqOptionValue: tqqqOptionValue(metrics),
+      qqqmPct: (heldValue(metrics, 'QQQM') / nav) * 100,
+      optionCostPct: (optionLine?.weight ?? 0) * 100, optionCapPct,
+      optionOver: optionLine?.overLimit ?? false, optionOverValue: optionLine?.overByValue ?? 0, optionCost: optionLine?.value ?? 0,
+      cnn: guard.signals.cnn, signalVix: guard.signals.vix, panicOpen: guard.signals.panicOpen,
+    } : null,
+    beta: beta ? { value: beta.beta, cap: beta.cap, atCap: betaAtCap } : null,
+    market,
+    defaultTier: tier === null ? 2 : Math.min(tier + 1, tiers[tiers.length - 1].tier),
+    notes,
+    ctx: { positionRoom, betaRoom, tqqqValue, nav, limits, blocked },
+  };
+}
+
+/** 点开某一档：SPY / VIX 还差多少，到了能买多少 TQQQ（按现在的仓位估算）。 */
+export function tierDetail(model: LadderModel, index: number): TierDetail | null {
+  const level = model.tiers.find((t) => t.tier === index);
+  const market = model.market;
+  if (!level || !market) return null;
+  const { ctx } = model;
+  const role: TierDetail['role'] = index === model.tier ? 'current' : model.tier !== null && index === model.tier + 1 ? 'next' : 'other';
+
+  // SPY：第 0/1 档是区间，第 2 档起是「至少跌到」
+  const price = (d: number) => market.spyHigh * (1 - d / 100);
+  let spyGap: string;
+  let spyTarget: string;
+  if (level.tier < 2) {
+    const upper = price(level.spyDrawdownMinPct);
+    const nextLevel = model.tiers.find((t) => t.tier === level.tier + 1);
+    const lower = nextLevel ? price(nextLevel.spyDrawdownMinPct) : 0;
+    if (market.spy > upper) { spyGap = `再跌 ${pct1((1 - upper / market.spy) * 100)}`; }
+    else if (market.spy <= lower) { spyGap = `回升 ${pct1((lower / market.spy - 1) * 100)}`; }
+    else { spyGap = '已在区间'; }
+    spyTarget = level.tier === 0 ? `> ${money2(lower)}` : `${money2(lower)} ～ ${money2(upper)}`;
+  } else {
+    const target = price(level.spyDrawdownMinPct);
+    spyGap = market.spy > target ? `再跌 ${pct1((1 - target / market.spy) * 100)}` : '已达到';
+    spyTarget = `≤ ${money2(target)}`;
+  }
+  const vixGap = level.vixCloseMin === null ? '无门槛' : market.vix >= level.vixCloseMin ? '已达到' : `差 ${(level.vixCloseMin - market.vix).toFixed(2)}`;
+  const vixTarget = level.vixCloseMin === null ? '' : `≥ ${level.vixCloseMin}`;
+
+  let tqqqRoom = 0;
+  let tqqqNote: string;
+  if (level.tqqqCapPct <= 0) {
+    tqqqNote = '本档不开仓';
+  } else if (role === 'current' && ctx.limits) {
+    tqqqRoom = ctx.limits.pending ? 0 : ctx.limits.room;
+    const ladder = ctx.limits.lines.find((l) => l.kind === 'ladder');
+    tqqqNote = ctx.blocked ? `分档余 ${money2(ladder?.room ?? 0)} · ${ctx.blocked}` : `分档上限 ${level.tqqqCapPct}%`;
+  } else {
+    const tierRoom = Math.max(0, (level.tqqqCapPct / 100) * ctx.nav - ctx.tqqqValue);
+    tqqqRoom = ctx.blocked ? 0 : Math.min(tierRoom, ctx.positionRoom, ctx.betaRoom || tierRoom);
+    tqqqNote = ctx.blocked ? `分档上限 ${level.tqqqCapPct}% · ${ctx.blocked}` : `分档上限 ${level.tqqqCapPct}%`;
+  }
+  return { index, name: level.name, role, spyGap, spyTarget, vixGap, vixTarget, tqqqRoom, tqqqNote };
+}

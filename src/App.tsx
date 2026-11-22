@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { TqqqGateBanner } from './components/TqqqGateBanner';
+import { TqqqLadderPanel } from './components/TqqqLadderPanel';
+import { buildLadderModel } from './tqqqLadderModel';
 import { useTqqqGate } from './tqqqGate';
 import { computePortfolioBeta, useBetaStats } from './portfolioBeta';
 import { loadRegimeChoice, saveRegimeChoice, type Regime } from './regimeScenarios';
@@ -490,6 +491,11 @@ export default function App() {
     gate: tqqqGate, metrics, guard: capGuard, beta: portfolioBeta,
     tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear',
   }), [tqqqGate, metrics, capGuard, portfolioBeta, betaStats, regime]);
+  // 「TQQQ 分档与仓位」模块（按 ChatGPT 设计稿）：买入状态、总仓位、市场位置、情景亏损
+  const ladderModel = useMemo(() => buildLadderModel({
+    gate: tqqqGate, metrics, guard: capGuard, beta: portfolioBeta, limits: tqqqLimitState,
+    tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear',
+  }), [tqqqGate, metrics, capGuard, portfolioBeta, tqqqLimitState, betaStats, regime]);
   const tqqqLimitText = useMemo(
     () => tqqqLimitNote(tqqqLimitState, (value) => formatDisplayMoney(value, settings.displayCurrency, rates)),
     [tqqqLimitState, settings.displayCurrency, rates],
@@ -697,10 +703,9 @@ export default function App() {
         <section className="space-y-3 md:space-y-5">
           <MarketIndicators snapshot={quantAnalysis} positionBadge={capBadge} />
           {/* TQQQ 分档放在 VIX 卡片下面（用户 2026-11-21 要求，不置顶） */}
-          <TqqqGateBanner
-            gate={tqqqGate} metrics={metrics} displayCurrency={settings.displayCurrency} rates={rates}
-            limits={tqqqLimitState} beta={portfolioBeta} regime={regime} regimeAuto={regimeChoice === null} onRegimeChange={changeRegime}
-            optionBudgetOver={capGuard?.options.total.overLimit ?? false}
+          <TqqqLadderPanel
+            model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates}
+            regime={regime} onRegimeChange={changeRegime}
           />
           {latestAlert && (
             <div className="rounded-2xl border border-trim/40 border-l-4 border-l-trim bg-trim/10 p-4 text-sm leading-relaxed text-ink-primary">
