@@ -1061,9 +1061,12 @@ async function handlePortfolioBetaRoute(url, req, res) {
 
 // ── 耻辱柱（规则见 shame-wall.mjs）──
 // 持仓用券商成本算浮亏；决策日志的买卖先进先出算实亏；每笔买入标出当天收盘在第几档。30 分钟缓存。
-let SHAME_CACHE = { at: 0, value: null };
+let SHAME_CACHE = { at: 0, value: null, live: false };
 async function loadShameWall() {
-  if (SHAME_CACHE.value && +new Date() - SHAME_CACHE.at < 30 * 60_000) return SHAME_CACHE.value;
+  // 重启后实时报价还没取到时算出来的是券商旧市值：只缓存 1 分钟，报价一到就重算
+  const ttl = SHAME_CACHE.live ? 30 * 60_000 : 60_000;
+  if (SHAME_CACHE.value && +new Date() - SHAME_CACHE.at < ttl && (SHAME_CACHE.live || LIVE_QUOTES.size === 0)) return SHAME_CACHE.value;
+  const live = LIVE_QUOTES.size > 0;
   // 和持仓接口一样：IBKR 对账晚一个交易日，用最新报价重算市值，浮亏才是今天的
   const positions = await readFile(join(PORTFOLIO_POSITIONS_ROOT, 'latest.json'), 'utf8')
     .then((raw) => {
@@ -1098,7 +1101,7 @@ async function loadShameWall() {
     tierAt: (date) => onOrBefore(tierByDate, date),
     closeAt: (symbol, date) => onOrBefore(closes.get(symbol) || [], date),
   });
-  SHAME_CACHE = { at: +new Date(), value };
+  SHAME_CACHE = { at: +new Date(), value, live };
   return value;
 }
 
