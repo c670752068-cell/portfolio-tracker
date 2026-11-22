@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest';
+import { buildShameWall, shameLesson } from './shame-wall.mjs';
+
+const ind = (vix: number) => ({ vix, cnn_fear_greed: 20, qqq_drawdown_pct: 6 });
+const trade = (o: Record<string, unknown>) => ({ status: 'pending_note', asset_type: 'stock', indicators: ind(20), ...o });
+const tierAt = (date: string) => (date >= '2026-11-20' ? 2 : 0);
+
+describe('耻辱柱', () => {
+  it('还拿着的：按券商成本算，亏 ≥10% 才挂；按亏损幅度排序；附上每笔买入在第几档', () => {
+    const wall = buildShameWall({
+      positions: [
+        { symbol: 'TQQQ', asset_type: 'etf', qty: 345, cost_basis: 23_511.73, market_value: 14_748.75 },
+        { symbol: 'SOXL', asset_type: 'etf', qty: 45, cost_basis: 4_027.88, market_value: 1_501.62 },
+        { symbol: 'MCD', asset_type: 'stock', qty: 15, cost_basis: 3_829, market_value: 4_080 },
+        { symbol: 'GOOG', asset_type: 'stock', qty: 47, cost_basis: 14_148, market_value: 13_000 },
+        { symbol: 'NVDA', asset_type: 'stock', qty: 0.005, cost_basis: -5_376, market_value: 0.7 },
+      ],
+      trades: [
+        trade({ symbol: 'TQQQ', side: 'BUY', asset_type: 'etf', qty: 100, price: 60, trade_time: '2026-10-16T20:00:00Z' }),
+        trade({ symbol: 'TQQQ', side: 'BUY', asset_type: 'etf', qty: 0.01, price: 60, trade_time: '2026-10-17T20:00:00Z' }), // 零碎，不算
+      ],
+      tierAt,
+    });
+    expect(wall.entries.map((e: { label: string }) => e.label)).toEqual(['SOXL', 'TQQQ']);
+    const tqqq = wall.entries[1];
+    expect(tqqq.status).toBe('held');
+    expect(tqqq.pnlPct).toBeCloseTo((14_748.75 / 23_511.73 - 1) * 100, 6);
+    expect(tqqq.buys).toHaveLength(1);
+    expect(tqqq.buys[0]).toMatchObject({ date: '2026-10-16', tier: 0, vix: 20 });
+    expect(tqqq.lesson).toBe('第 0 档（平时）就买了杠杆，VIX 20——TQQQ 类第 2 档起才开');
+    expect(wall.totalLoss).toBeCloseTo((1_501.62 - 4_027.88) + (14_748.75 - 23_511.73), 4);
+  });
+
+  it('期权：按合约分开挂，第 3 档之前买的写「期权第 3 档起才买」', () => {
+    const wall = buildShameWall({
+      positions: [{ symbol: 'NKE', asset_type: 'option', qty: 3, cost_basis: 662.43, market_value: 7.5, strike: 55, expiry: '2027-01-15', option_type: 'call' }],
+      trades: [trade({ symbol: 'NKE', side: 'BUY', asset_type: 'option', qty: 3, price: 2.2, trade_time: '2026-11-04T20:00:00Z', indicators: ind(16.6) })],
+      tierAt,
+    });
+    expect(wall.entries[0].label).toBe('NKE 55C 2027-01');
+    expect(wall.entries[0].lesson).toBe('第 0 档（平时）就买期权，VIX 17——期权第 2 档起才买，只买 QQQ 深实值');
+  });
+
+  it('已卖出的：先进先出配对；卖价没记录就用卖出当天收盘价', () => {
+    const wall = buildShameWall({
+      positions: [],
+      trades: [
+        trade({ symbol: 'AVL', side: 'BUY', qty: 50, price: 20, trade_time: '2026-10-20T20:00:00Z' }),
+        trade({ symbol: 'AVL', side: 'BUY', qty: 25, price: 16, trade_time: '2026-10-25T20:00:00Z' }),
+        trade({ symbol: 'AVL', side: 'SELL', qty: 75, price: 0, trade_time: '2026-11-18T20:00:00Z' }),
+        trade({ symbol: 'FAS', side: 'BUY', qty: 10, price: 150, trade_time: '2026-10-20T20:00:00Z' }),
+        trade({ symbol: 'FAS', side: 'SELL', qty: 10, price: 156, trade_time: '2026-10-22T20:00:00Z' }), // 赚的，不挂
+      ],
+      closeAt: (symbol: string, date: string) => (symbol === 'AVL' && date === '2026-11-18' ? 12 : null),
+      tierAt,
+    });
+    expect(wall.entries).toHaveLength(1);
+    const avl = wall.entries[0];
+    expect(avl.status).toBe('sold');
+    expect(avl.cost).toBeCloseTo(50 * 20 + 25 * 16);
+    expect(avl.value).toBeCloseTo(75 * 12);
+    expect(avl.pnlPct).toBeCloseTo((900 / 1400 - 1) * 100, 6);
+    expect(avl.sells[0]).toMatchObject({ estimated: true, price: 12 });
+  });
+
+  it('没有买入记录（10-12 之前买的）也挂，并说明', () => {
+    expect(shameLesson({ symbol: 'NVDA', assetType: 'stock', buys: [] })).toBe('10-12 之前买的，没有买入记录');
+  });
+
+  it('第 2 档买的 TQQQ 期权：时机对了，品种不对', () => {
+    expect(shameLesson({ symbol: 'TQQQ', assetType: 'option', buys: [{ date: '2026-11-20', qty: 1, price: 1, tier: 2, vix: 36, cnn: 10, qqqDrawdownPct: 15 }] }))
+      .toBe('买了 TQQQ 期权——只买 QQQ 深实值长期期权');
+  });
+
+  it('第 2 档按规则买的杠杆不算「不该买」', () => {
+    expect(shameLesson({ symbol: 'TQQQ', assetType: 'stock', buys: [{ date: '2026-11-20', qty: 1, price: 1, tier: 2, vix: 36, cnn: 10, qqqDrawdownPct: 15 }] }))
+      .toBe('第 2 档（恐慌）买入，VIX 36');
+  });
+});

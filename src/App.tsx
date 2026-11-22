@@ -700,6 +700,7 @@ export default function App() {
           <TqqqGateBanner
             gate={tqqqGate} metrics={metrics} displayCurrency={settings.displayCurrency} rates={rates}
             limits={tqqqLimitState} beta={portfolioBeta} regime={regime} regimeAuto={regimeChoice === null} onRegimeChange={changeRegime}
+            optionBudgetOver={capGuard?.options.total.overLimit ?? false}
           />
           {latestAlert && (
             <div className="rounded-2xl border border-trim/40 border-l-4 border-l-trim bg-trim/10 p-4 text-sm leading-relaxed text-ink-primary">

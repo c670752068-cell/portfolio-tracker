@@ -19,6 +19,7 @@ import {
   type DecisionTrigger,
 } from '../decisionLog';
 import { DecisionLogSection, ReturnsSection } from './DecisionJournal';
+import { ShameWallSection } from './ShameWall';
 import { fetchMaSlopeDashboard } from '../maSlopeQuery';
 import {
   getServerAlertLogUrl, getServerAlertOutcomesUrl, getServerDecisionLogUrl, getServerIndexQuotesUrl,
@@ -47,13 +48,14 @@ import type { DisplayCurrency, ExchangeRates, PortfolioMetrics, QuantAnalysisSna
 const STATUS_REFRESH_MS = 60_000;
 const STATUS_STALE_MS = 3 * 60_000;
 
-export type JournalTab = 'alerts' | 'decisions' | 'returns' | 'outcomes';
+export type JournalTab = 'alerts' | 'decisions' | 'returns' | 'outcomes' | 'shame';
 
 const TABS: ReadonlyArray<{ key: JournalTab; label: string; icon: string }> = [
   { key: 'alerts', label: '提醒日志', icon: '📋' },
   { key: 'decisions', label: '决策日志', icon: '🔍' },
   { key: 'returns', label: '收益对比', icon: '📈' },
   { key: 'outcomes', label: '提醒效果', icon: '📊' },
+  { key: 'shame', label: '耻辱柱', icon: '🔻' },
 ];
 
 interface ViewProps {
@@ -202,6 +204,7 @@ export function JournalPageView(props: ViewProps) {
         />
       )}
       {tab === 'outcomes' && <AlertOutcomesSection outcomes={outcomes} />}
+      {tab === 'shame' && <ShameWallSection displayCurrency={displayCurrency} rates={rates} />}
     </section>
   );
 }

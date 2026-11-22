@@ -8,11 +8,11 @@ import type { TqqqLimits } from '../tqqqLimits';
 import type { DisplayCurrency, ExchangeRates, PortfolioMetrics } from '../types';
 
 const FALLBACK_TIERS: TqqqTier[] = [
-  { tier: 0, name: '平时', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投' },
-  { tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '可以加' },
-  { tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15, qqqm: '可以加' },
-  { tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加' },
-  { tier: 4, name: '极端', spyDrawdownMinPct: 20, vixCloseMin: 45, tqqqCapPct: 30, qqqm: '可以加' },
+  { tier: 0, name: '平时', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投', optionsShare: 0 },
+  { tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '可以加', optionsShare: 0 },
+  { tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15, qqqm: '可以加', optionsShare: 0.5 },
+  { tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加', optionsShare: 1 },
+  { tier: 4, name: '极端', spyDrawdownMinPct: 20, vixCloseMin: 45, tqqqCapPct: 30, qqqm: '可以加', optionsShare: 1 },
 ];
 
 function tierCondition(level: TqqqTier): string {
@@ -35,7 +35,7 @@ function heldValue(metrics: PortfolioMetrics | null, symbol: string): number {
  * TQQQ 分档卡片（放在 VIX 卡片下面）：现在第几档、还能不能买、卡在哪；
  * 牛 / 熊两种情况下你会再亏多少。细节（五档条件、规则）折叠起来。只提醒，不下单。
  */
-export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: limitsProp = null, beta = null, regime = 'bull', regimeAuto = true, onRegimeChange }: {
+export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: limitsProp = null, beta = null, regime = 'bull', regimeAuto = true, onRegimeChange, optionBudgetOver = false }: {
   gate: TqqqGate | null;
   metrics: PortfolioMetrics | null;
   displayCurrency: DisplayCurrency;
@@ -46,6 +46,8 @@ export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: 
   /** true = 没手动选过，按 200 日线自动判断 */
   regimeAuto?: boolean;
   onRegimeChange?: (regime: Regime | null) => void;
+  /** 期权预算（按成本，总资产 5%）已经超了：任何一档都不能再买期权 */
+  optionBudgetOver?: boolean;
 }) {
   const money = (value: number) => formatDisplayMoney(value, displayCurrency, rates);
   const room = tqqqRoom(gate, metrics);
@@ -98,6 +100,16 @@ export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: 
   ] : [];
   // 点哪一档就展开那一档：条件、现在差多少、到了能买多少
   const [openTier, setOpenTier] = useState<number | null>(null);
+  // 你现在的仓位（占总资产）：TQQQ 正股（分档管的就是它）、TQQQ 期权、QQQM
+  const nav = metrics?.totalValue ?? 0;
+  const tqqqOptionValue = metrics?.holdingsMetrics
+    .filter((m) => m.holding.assetType === 'option' && (m.holding.option?.underlying ?? m.holding.symbol).trim().toUpperCase().startsWith('TQQQ'))
+    .reduce((sum, m) => sum + Math.abs(m.marketValue), 0) ?? 0;
+  const held = nav > 0 ? {
+    tqqqPct: (heldValue(metrics, 'TQQQ') / nav) * 100,
+    tqqqOptionPct: (tqqqOptionValue / nav) * 100,
+    qqqmPct: (heldValue(metrics, 'QQQM') / nav) * 100,
+  } : null;
   const shownTier = openTier === null ? null : tiers.find((level) => level.tier === openTier) ?? null;
 
   return (
@@ -160,13 +172,36 @@ export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: 
               >
                 <span className="block">{current ? '▶ ' : ''}{level.tier} {level.name}</span>
                 <span className="block">{level.tqqqCapPct > 0 ? `≤${level.tqqqCapPct}%` : '不开'}</span>
+                {held && level.tqqqCapPct > 0 && (
+                  // 你现在的 TQQQ 正股占这一档上限多少
+                  <span className="mt-0.5 block h-1 overflow-hidden rounded-full bg-black/10 dark:bg-white/15" data-tier-held={level.tier}>
+                    <span
+                      className={`block h-full rounded-full ${held.tqqqPct > level.tqqqCapPct ? 'bg-red-600' : 'bg-ink-primary/60'}`}
+                      style={{ width: `${Math.min(100, (held.tqqqPct / level.tqqqCapPct) * 100)}%` }}
+                    />
+                  </span>
+                )}
               </button>
             </li>
           );
         })}
       </ol>
+      {held && (
+        <p className="mt-1 text-[11px] text-ink-secondary tabular-nums" data-held-line>
+          你现在：<strong className="text-ink-primary">TQQQ {held.tqqqPct.toFixed(1)}%</strong>
+          {held.tqqqOptionPct > 0 && <> · TQQQ 期权 {held.tqqqOptionPct.toFixed(1)}%</>}
+          {' '}· QQQM {held.qqqmPct.toFixed(1)}%
+          {' '}· 期权{optionBudgetOver
+            ? <strong className="text-loss">预算已超，不能买</strong>
+            : (tiers.find((level) => level.tier === tier)?.optionsShare ?? 0) > 0
+              ? <strong className="text-gain">可以（只买 QQQ 深实值）</strong>
+              : <strong className="text-loss">现在不买</strong>}
+          <span className="text-ink-muted">（占总资产；横条 = TQQQ 占各档上限）</span>
+        </p>
+      )}
       {shownTier && gate?.spy && gate.vix && (
-        <TierDetail level={shownTier} current={tier ?? null} drawdownPct={gate.spy.drawdownPct} vix={gate.vix.close} trendOk={trend?.met !== false} gap={gap} />
+        <TierDetail level={shownTier} current={tier ?? null} drawdownPct={gate.spy.drawdownPct} vix={gate.vix.close} trendOk={trend?.met !== false} gap={gap}
+          heldPct={held?.tqqqPct ?? null} nav={nav} money={money} />
       )}
 
       {chips.length > 0 && (
@@ -253,8 +288,16 @@ export function TqqqGateBanner({ gate, metrics, displayCurrency, rates, limits: 
 }
 
 /** 点开某一档：这一档要什么条件、现在离它多远、到了以后能买多少。 */
-export function TierDetail({ level, current, drawdownPct, vix, trendOk, gap }: {
+/** 每档的期权规则，一句话。 */
+function optionsText(share: number): string {
+  if (share <= 0) return '不买（第 2 档起才买，只买 QQQ 深实值；远虚值、TQQQ、个股期权都不买）';
+  if (share < 1) return '最多用期权预算的一半，只买 QQQ 深实值（Delta≈0.8、15 个月以上）；分两批，第二批等 VIX 回落到 30 以下';
+  return '可以用全部期权预算，只买 QQQ 深实值（Delta≈0.8、15 个月以上）；远虚值、TQQQ、个股期权都不买';
+}
+
+export function TierDetail({ level, current, drawdownPct, vix, trendOk, gap, heldPct = null, nav = 0, money = (v: number) => `$${Math.round(v).toLocaleString('en-US')}` }: {
   level: TqqqTier; current: number | null; drawdownPct: number; vix: number; trendOk: boolean; gap: number;
+  heldPct?: number | null; nav?: number; money?: (value: number) => string;
 }) {
   const depth = -drawdownPct;
   const style = SEVERITY_STYLE[Math.min(4, Math.max(0, level.tier)) as Severity];
@@ -287,6 +330,19 @@ export function TierDetail({ level, current, drawdownPct, vix, trendOk, gap }: {
           </li>
         )}
         {!trendOk && level.tier >= 2 && <li>⚠ 200 日线在走下坡：条件到了也会降一档</li>}
+        {heldPct !== null && (
+          <li data-tier-held-detail>
+            你现在 TQQQ {heldPct.toFixed(1)}%：
+            {level.tqqqCapPct === 0
+              ? (heldPct > 0 ? '这一档不能再加，现有的可以拿着' : '这一档不开 TQQQ')
+              : heldPct >= level.tqqqCapPct
+                ? <strong>已经超过这一档的 {level.tqqqCapPct}%，到了也不能再加</strong>
+                : <>到这一档最多再加 <strong>{(level.tqqqCapPct - heldPct).toFixed(1)}%</strong>{nav > 0 && `（约 ${money(((level.tqqqCapPct - heldPct) / 100) * nav)}）`}</>}
+          </li>
+        )}
+        <li data-tier-options={level.optionsShare ?? 0}>
+          期权：{optionsText(level.optionsShare ?? 0)}
+        </li>
         <li>
           到了以后：{level.tqqqCapPct > 0 ? `TQQQ 最多到总资产 ${level.tqqqCapPct}%` : '不开 TQQQ'}，QQQM {level.qqqm}
           {level.tqqqCapPct > 0 && `；比上一档至少再隔 ${gap} 个交易日，总仓位和 Beta 上限优先`}

@@ -74,7 +74,8 @@ import { createPanicCache, createPanicRoute, panicDailyUrl, parseDailyCloses } f
 import { createOvernightQuoteStore, createOvernightQuotesRoute } from './overnight-quotes.mjs';
 import { feedOutageReading, markQuoteFreshness, pickOvernightQuote } from './quote-freshness.mjs';
 import { portfolioDayLoss } from './portfolio-loss.mjs';
-import { evaluateTqqqGate, tqqqGateEvents, tqqqGateNote, tqqqHoldings } from './tqqq-gate.mjs';
+import { evaluateTqqqGate, tqqqGateEvents, tqqqGateNote, tqqqHoldings, walkTqqqLadder } from './tqqq-gate.mjs';
+import { buildShameWall } from './shame-wall.mjs';
 import { betaSymbolsFromPositions, computeBetaStats } from './portfolio-beta.mjs';
 import { buildDataSourceStatus, opendReadingForAlerts } from './data-sources.mjs';
 import { makeOpendProbe } from './opend-probe.mjs';
@@ -1058,6 +1059,55 @@ async function handlePortfolioBetaRoute(url, req, res) {
   return true;
 }
 
+// ── 耻辱柱（规则见 shame-wall.mjs）──
+// 持仓用券商成本算浮亏；决策日志的买卖先进先出算实亏；每笔买入标出当天收盘在第几档。30 分钟缓存。
+let SHAME_CACHE = { at: 0, value: null };
+async function loadShameWall() {
+  if (SHAME_CACHE.value && +new Date() - SHAME_CACHE.at < 30 * 60_000) return SHAME_CACHE.value;
+  const positions = await readFile(join(PORTFOLIO_POSITIONS_ROOT, 'latest.json'), 'utf8')
+    .then(raw => JSON.parse(raw)?.payload?.positions).catch(() => []);
+  const store = await readDecisionLog(PORTFOLIO_ALERTS_ROOT);
+  const trades = Array.isArray(store?.trades) ? store.trades : [];
+  const [spy, vix] = await Promise.all([closedDailySeries('SPY'), closedDailySeries('^VIX')]);
+  const tierByDate = walkTqqqLadder({ spy, vix }).days.map((d) => [d.reading.date, d.reading.tier]);
+  const onOrBefore = (rows, date) => {
+    let found = null;
+    for (const [d, v] of rows) { if (d <= date) found = v; else break; }
+    return found;
+  };
+  // 卖价没记录的，按卖出当天收盘价：只抓需要的标的
+  const needPrice = [...new Set(trades
+    .filter((t) => t?.side === 'SELL' && t?.asset_type !== 'option' && !(Number(t?.price) > 0))
+    .map((t) => String(t.symbol || '').trim().toUpperCase()))].filter(Boolean);
+  const closes = new Map();
+  for (const symbol of needPrice) {
+    const rows = await closedDailySeries(symbol).catch(() => []);
+    closes.set(symbol, rows.map((r) => [r.date, r.close]));
+  }
+  const value = buildShameWall({
+    positions: Array.isArray(positions) ? positions : [],
+    trades,
+    tierAt: (date) => onOrBefore(tierByDate, date),
+    closeAt: (symbol, date) => onOrBefore(closes.get(symbol) || [], date),
+  });
+  SHAME_CACHE = { at: +new Date(), value };
+  return value;
+}
+
+async function handleShameWallRoute(url, req, res) {
+  if (url.pathname !== '/api/portfolio/shame-wall') return false;
+  if (req.method !== 'GET') {
+    sendJson(res, 405, { error: { code: 'method_not_allowed', message: '耻辱柱只读' } });
+    return true;
+  }
+  try {
+    sendJson(res, 200, { wall: await loadShameWall() });
+  } catch (error) {
+    sendJson(res, 200, { wall: null, error: error instanceof Error ? error.message : '耻辱柱计算失败' });
+  }
+  return true;
+}
+
 // 开闸 / 关闸 / 放开下一批 / 盘中满足等收盘 / 闸门关着却加仓 / 超上限：推手机并写进提醒日志。
 // 状态存在提醒日志的 states.tqqqGate，重启后接着比，第一次运行只记状态不推送。
 async function runTqqqGateAlerts({ gate, holdings, session, now }) {
@@ -1474,6 +1524,7 @@ const server = createServer(async (req, res) => {
   if (await handleVolatilityRoute(url, req, res)) return;
   if (await handleTqqqGateRoute(url, req, res)) return;
   if (await handlePortfolioBetaRoute(url, req, res)) return;
+  if (await handleShameWallRoute(url, req, res)) return;
   if (await handlePanicRoute(url, req, res)) return;
   if (await handleOvernightQuotesRoute(url, req, res)) return;
   if (await handleDataSourcesRoute(url, req, res)) return;

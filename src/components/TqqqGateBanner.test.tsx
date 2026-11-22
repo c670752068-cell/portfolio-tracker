@@ -141,3 +141,44 @@ describe('点开某一档', () => {
     expect(out).toContain('会降一档');
   });
 });
+
+describe('档位条显示你现在的仓位、期权规则', () => {
+  const withOptions = {
+    totalValue: 150_000,
+    holdingsMetrics: [
+      { holding: { symbol: 'TQQQ', name: 'TQQQ' }, marketValue: 15_000 },
+      { holding: { symbol: 'QQQM', name: 'QQQM' }, marketValue: 30_000 },
+      { holding: { symbol: 'TQQQ 280121C100', name: 'opt', assetType: 'option', option: { underlying: 'TQQQ' } }, marketValue: 1_500 },
+    ],
+  } as unknown as PortfolioMetrics;
+
+  it('一行写 TQQQ / TQQQ 期权 / QQQM 占总资产多少；期权预算超了写「预算已超，不能买」；2/3/4 档各有一条进度条', () => {
+    const out = renderToStaticMarkup(<TqqqGateBanner gate={OPEN} metrics={withOptions} displayCurrency="USD" rates={rates} optionBudgetOver />);
+    expect(out).toContain('TQQQ 10.0%');
+    expect(out).toContain('TQQQ 期权 1.0%');
+    expect(out).toContain('QQQM 20.0%');
+    expect(out).toContain('预算已超，不能买');
+    expect(out.match(/data-tier-held=/g)).toHaveLength(3);
+    const ok = renderToStaticMarkup(<TqqqGateBanner gate={OPEN} metrics={withOptions} displayCurrency="USD" rates={rates} />);
+    expect(ok).toContain('可以（只买 QQQ 深实值）');
+    const tier1 = renderToStaticMarkup(<TqqqGateBanner gate={CLOSED} metrics={withOptions} displayCurrency="USD" rates={rates} />);
+    expect(tier1).toContain('现在不买');
+  });
+
+  it('点开第 3 档：写你现在 TQQQ 多少、到这一档还能再加多少、期权可以用全部预算（只买 QQQ 深实值）', () => {
+    const tier3 = { tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加', optionsShare: 1 };
+    const out = renderToStaticMarkup(<TierDetail level={tier3} current={2} drawdownPct={-11.5} vix={35.89} trendOk gap={5} heldPct={9.2} nav={160_000} />);
+    expect(out).toContain('你现在 TQQQ 9.2%');
+    expect(out).toContain('最多再加 <strong>10.8%</strong>');
+    expect(out).toContain('$17,280');
+    expect(out).toContain('期权：可以用全部期权预算，只买 QQQ 深实值');
+  });
+
+  it('第 2 档：期权最多用一半预算、分两批', () => {
+    const tier2 = { tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15, qqqm: '可以加', optionsShare: 0.5 };
+    const out = renderToStaticMarkup(<TierDetail level={tier2} current={2} drawdownPct={-11.5} vix={35.89} trendOk gap={5} heldPct={16} nav={160_000} />);
+    expect(out).toContain('期权：最多用期权预算的一半，只买 QQQ 深实值');
+    expect(out).toContain('第二批等 VIX 回落到 30 以下');
+    expect(out).toContain('已经超过这一档的 15%');
+  });
+});

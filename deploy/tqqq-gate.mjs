@@ -13,6 +13,12 @@
 //   2 恐慌     SPY 跌 ≥ 10% 且 VIX ≥ 30        QQQM 可以加     TQQQ 总仓位 ≤ 15%
 //   3 深度恐慌 SPY 跌 ≥ 15% 且 VIX ≥ 36        QQQM 可以加     TQQQ 总仓位 ≤ 20%
 //   4 极端     SPY 跌 ≥ 20% 且 VIX ≥ 45        QQQM 可以加     TQQQ 总仓位 ≤ 30%（硬顶）
+// 期权（2026-11-22 定，综合 QQQ 远期期权研究报告 + scripts/qqq-leaps-by-tier.mjs）：
+//   · 只买 QQQ 深实值长期看涨（Delta≈0.8、15～18 个月以上）；不买远虚值、不买 TQQQ 期权（两层波动率成本）、不买个股期权
+//   · 0/1 档不买；第 2 档最多用期权预算的一半（分两批，第二批等 VIX 回落到 30 以下）；第 3/4 档可用全部预算
+//   · optionsShare = 这一档最多能用掉期权预算（按成本，总资产 5%）的比例
+//   回测：深实值 12 个月中位 第 0 档 +47%（13% 亏过半）、第 2 档 +97%（0%，12 次）、第 3 档 +147%（6 次）；
+//   远虚值在 VIX 15～30 中位 -6%、约 40% 亏过半。
 // 第 3 档定 20%（不是 25%）是为了「第 4 档之前至少留 1/3 子弹」：30% 的 1/3 = 10% 留到极端时才用。
 //
 // 三条固定规则：
@@ -22,11 +28,11 @@
 // 已经持有的 TQQQ 不强制卖；档位下降后只是不能再加。
 
 export const TQQQ_TIERS = Object.freeze([
-  Object.freeze({ tier: 0, name: '平时', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投' }),
-  Object.freeze({ tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '可以加' }),
-  Object.freeze({ tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15, qqqm: '可以加' }),
-  Object.freeze({ tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加' }),
-  Object.freeze({ tier: 4, name: '极端', spyDrawdownMinPct: 20, vixCloseMin: 45, tqqqCapPct: 30, qqqm: '可以加' }),
+  Object.freeze({ tier: 0, name: '平时', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投', optionsShare: 0 }),
+  Object.freeze({ tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '可以加', optionsShare: 0 }),
+  Object.freeze({ tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15, qqqm: '可以加', optionsShare: 0.5 }),
+  Object.freeze({ tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加', optionsShare: 1 }),
+  Object.freeze({ tier: 4, name: '极端', spyDrawdownMinPct: 20, vixCloseMin: 45, tqqqCapPct: 30, qqqm: '可以加', optionsShare: 1 }),
 ]);
 
 export const TQQQ_GATE_CONFIG = Object.freeze({

@@ -87,6 +87,10 @@ export function getServerPortfolioBetaUrl(): string {
   return apiUrl('/api/portfolio/beta');
 }
 
+export function getServerShameWallUrl(): string {
+  return apiUrl('/api/portfolio/shame-wall');
+}
+
 export function getServerDecisionLogUrl(): string {
   return apiUrl('/api/portfolio/decision-log');
 }

@@ -23,6 +23,8 @@ export interface TqqqTier {
   vixCloseMin: number | null;
   tqqqCapPct: number;
   qqqm: string;
+  /** 这一档最多能用掉期权预算的比例：0 = 不买；0.5 = 一半；1 = 全部。只买 QQQ 深实值长期期权 */
+  optionsShare?: number;
 }
 
 export interface TqqqGate {
