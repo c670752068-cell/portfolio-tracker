@@ -126,18 +126,21 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   else if (!gateIsOpen(gate)) tqqqDetail = '分档未开放';
   else tqqqDetail = bindingLabel ? `${bindingLabel}额度用尽` : '分档额度用尽';
   const qqqmTierText = tier !== null ? tiers.find((t) => t.tier === tier)?.qqqm ?? '' : '';
-  const qqqmAllowed = !blocked && tier !== null;
-  const optionsAllowed = !blocked && !bearMode && share > 0 && !(optionLine?.overLimit ?? false) && optionRoom > 0;
+  // 总仓位或 Beta 还没算出来（页面刚打开）：先按不能买处理，不能显示「有余」
+  const checking = guard === null || capPct === null || beta === null;
+  const qqqmAllowed = !blocked && !checking && tier !== null;
+  const optionsAllowed = !blocked && !checking && !bearMode && share > 0 && !(optionLine?.overLimit ?? false) && optionRoom > 0;
   let optionDetail: string;
   if (optionLine?.overLimit) optionDetail = '期权预算已超';
   else if (optionsAllowed) optionDetail = '预算余';
   else if (blocked) optionDetail = blocked;
+  else if (checking) optionDetail = '总仓位、Beta 核对中';
   else if (bearMode) optionDetail = '熊市视角不买';
   else if (share <= 0) optionDetail = '分档未开放';
   else optionDetail = '本档预算用尽';
   const decisions: Decision[] = [
     { key: 'TQQQ', allowed: tqqqAllowed, detail: tqqqDetail, amount: tqqqAllowed ? limits!.room : null },
-    { key: 'QQQM', allowed: qqqmAllowed, detail: blocked || (qqqmTierText === '只做定投' ? '只做定投' : '仓位、Beta 有余'), amount: null },
+    { key: 'QQQM', allowed: qqqmAllowed, detail: blocked || (checking ? '总仓位、Beta 核对中' : qqqmTierText === '只做定投' ? '只做定投' : '仓位、Beta 有余'), amount: null },
     { key: '期权', allowed: optionsAllowed, detail: optionDetail, amount: optionsAllowed ? optionRoom : null },
   ];
 

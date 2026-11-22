@@ -117,6 +117,15 @@ describe('仓位、Beta 都有余量时', () => {
   });
 });
 
+it('页面刚打开、总仓位和 Beta 还没算出来：QQQM、期权也先写「核对中」，不显示「能买」', () => {
+  const model = buildLadderModel({ gate, metrics, guard: null, beta: null, limits: { room: 0, binding: null, pending: true, lines: [] }, tqqqBeta: null });
+  expect(model.decisions.map((d) => [d.key, d.allowed, d.detail])).toEqual([
+    ['TQQQ', false, '总仓位、Beta 核对中'],
+    ['QQQM', false, '总仓位、Beta 核对中'],
+    ['期权', false, '总仓位、Beta 核对中'],
+  ]);
+});
+
 it('还没读到分档：ready = false', () => {
   expect(buildLadderModel({ gate: null, metrics, guard: null, beta: null, limits: null, tqqqBeta: null }).ready).toBe(false);
 });
