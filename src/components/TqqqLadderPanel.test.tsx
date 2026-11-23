@@ -31,12 +31,16 @@ describe('TQQQ 分档与仓位（ChatGPT 设计稿）', () => {
     expect(out).toContain('TQQQ 分档与仓位');
   });
 
-  it('买入状态：TQQQ / QQQM / 期权都「不能买」，写原因，提示暂停加仓', () => {
+  it('买入状态：三样都「不能买」时整张卡变红，顶上一条实心红色「禁止加仓」，写超了多少', () => {
     const out = render();
     expect(out.match(/data-allowed="false"/g)).toHaveLength(3);
+    expect(out).toContain('data-all-blocked="true"');
+    expect(out).toMatch(/data-block-banner="true"[^>]*>|role="alert" data-block-banner/);
+    expect(out).toContain('禁止加仓');
+    expect(out).toContain('总仓位超 11.9 个点（约 $19,111.20）');
+    expect(out).toContain('alert-pulse');
     expect(out).toContain('总仓位已超');
     expect(out).toContain('期权预算已超');
-    expect(out).toContain('暂停加仓');
   });
 
   it('当前总仓位：大字 61.9%、/ 50% 上限、超 11.9 个点、约 $19,111.20，超出部分红色；Beta 1.43 / 1.43 到上限', () => {
@@ -49,16 +53,30 @@ describe('TQQQ 分档与仓位（ChatGPT 设计稿）', () => {
     expect(out).toContain('期权成本 ');
   });
 
-  it('市场位置：SPY $689.81 −11.5%，刻度带各档价格；默认展开「距第 3 档」：SPY 再跌 4.0%、VIX 差 0.11', () => {
+  it('市场位置：卡片按第 2 档染橙色，档位徽章实心；SPY、VIX 数字按严重程度上色', () => {
     const out = render();
+    expect(out).toContain('data-tone="2"');
+    expect(out).toContain('border-orange-500');
     expect(out).toContain('$689.81');
     expect(out).toContain('$662.23');
-    expect(out).toContain('第 2 档 · 恐慌');
-    expect(out).toMatch(/data-tier-detail="3"/);
-    expect(out).toContain('距第 3 档');
-    expect(out).toMatch(/data-tier-spy="true">再跌 4\.0%</);
-    expect(out).toMatch(/data-tier-vix="true">差 0\.11</);
+    expect(out).toContain('⚠ 第 2 档 · 恐慌');
+    expect(out).toContain('background:#ea580c');
     expect(out.match(/data-tier-button=/g)).toHaveLength(5);
+    expect(out).toContain('data-ruler-fill');
+  });
+
+  it('默认展开第 3 档：大字写规则「跌 ≥ 15%」「≥ 36」「20%」，小字写现在差多少，最后一行写到了也不能买', () => {
+    const out = render();
+    expect(out).toMatch(/data-tier-detail="3"/);
+    expect(out).toContain('第 3 档 · 深度恐慌');
+    expect(out).toMatch(/data-tier-spy-rule="true">跌 ≥ 15%</);
+    expect(out).toMatch(/data-tier-vix-rule="true">≥ 36</);
+    expect(out).toMatch(/data-tier-cap="true">20%</);
+    expect(out).toMatch(/data-tier-spy="true">✗ 现在 −11\.5% · 再跌 4\.0%</);
+    expect(out).toMatch(/data-tier-vix="true">✗ 现在 35\.89 · 差 0\.11</);
+    expect(out).toContain('你现在 9.2%');
+    expect(out).toContain('本档可加 10.8%');
+    expect(out).toContain('🚫 到了也不能买 —— 总仓位已超');
   });
 
   it('规则都藏在 ⓘ 里（悬停 / 点一下才出来）', () => {

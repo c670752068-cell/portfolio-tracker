@@ -3,10 +3,21 @@
 import { useState, type ReactNode } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
 import { regimeScenario, type Regime } from '../regimeScenarios';
-import { TIER_COLORS, tierDetail, type LadderModel, type RulerTick } from '../tqqqLadderModel';
+import { TIER_COLORS, spyLevel, tierDetail, vixLevel, type LadderModel, type RulerTick } from '../tqqqLadderModel';
 import type { DisplayCurrency, ExchangeRates } from '../types';
 
+const VIX_MOOD = ['平静', '紧张', '恐慌', '深度恐慌', '极端'] as const;
+
 const card = 'rounded-2xl border border-neutral/40 bg-surface-raised p-3.5 shadow-sm md:p-5';
+
+/** 市场位置卡片按当前档位染色：档位越深越红，第 4 档外圈一阵阵闪（2026-11-22 用户：要有恐慌感） */
+const MARKET_CARD_TONE = [
+  'border-neutral/40 bg-surface-raised',
+  'border-2 border-amber-400/80 bg-amber-500/[0.06]',
+  'border-2 border-orange-500 bg-orange-500/[0.09] shadow-[0_0_0_4px_rgba(234,88,12,0.12)]',
+  'border-2 border-red-600 bg-red-600/[0.10] shadow-[0_0_0_5px_rgba(220,38,38,0.16)]',
+  'alert-pulse border-2 border-red-900 bg-red-900/[0.16] shadow-[0_0_0_6px_rgba(127,29,29,0.22)]',
+] as const;
 
 function Badge({ ok, children }: { ok: boolean; children: ReactNode }) {
   return (
@@ -31,17 +42,26 @@ function Heading({ icon, title, right }: { icon: string; title: ReactNode; right
 function Ruler({ ticks, segments, marker, label }: { ticks: RulerTick[]; segments: Array<{ from: number; to: number; color: string }>; marker: number; label: string }) {
   return (
     <div className="relative mt-3" role="img" aria-label={label}>
-      <div className="flex h-2 overflow-hidden rounded-full bg-neutral/30">
+      {/* 底层：整条刻度，淡色 */}
+      <div className="flex h-3 overflow-hidden rounded-full bg-neutral/30 opacity-30">
         {segments.map((seg, i) => (
           <span key={i} className={i ? 'border-l-2 border-surface-raised' : ''} style={{ width: `${seg.to - seg.from}%`, background: seg.color }} />
         ))}
       </div>
+      {/* 上层：从 0 到现在的位置，满色（像温度计） */}
+      <div className="absolute left-0 top-0 h-3 overflow-hidden rounded-full" style={{ width: `${marker}%` }} data-ruler-fill>
+        <div className="flex h-3" style={{ width: marker > 0 ? `${10000 / marker}%` : '100%' }}>
+          {segments.map((seg, i) => (
+            <span key={i} className={i ? 'border-l-2 border-surface-raised' : ''} style={{ width: `${seg.to - seg.from}%`, background: seg.color }} />
+          ))}
+        </div>
+      </div>
       <span
-        className="absolute -top-1 h-4 w-2 -translate-x-1/2 rounded-md border-2 border-surface-raised bg-ink-primary shadow"
+        className="absolute -top-1.5 h-6 w-2.5 -translate-x-1/2 rounded-md border-2 border-surface-raised bg-ink-primary shadow-md"
         style={{ left: `${marker}%` }}
         data-ruler-marker={marker.toFixed(1)}
       />
-      <div className="relative mt-1 h-9">
+      <div className="relative mt-1.5 h-9">
         {ticks.map((tick) => (
           <div
             key={`${tick.at}-${tick.label}`}
@@ -80,6 +100,9 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
     roomValue: 0,
   });
   const worstScale = Math.max(1, scenario.tqqqLoss[1], scenario.qqqmLoss[1]);
+  const allBlocked = model.decisions.every((d) => !d.allowed);
+  const spyColor = market ? TIER_COLORS[spyLevel(market.drawdownPct)] : tierColor;
+  const vixColor = market ? TIER_COLORS[vixLevel(market.vix)] : tierColor;
 
   return (
     <section data-tqqq-ladder={model.tier ?? ''} data-regime={regime} className="space-y-2.5 md:space-y-3">
@@ -89,11 +112,26 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
       </div>
 
       {/* ① 买入状态 */}
-      <div className={card} data-ladder-card="decisions">
+      <div
+        className={allBlocked ? 'rounded-2xl border-2 border-loss bg-loss/[0.07] p-3.5 shadow-sm md:p-5' : card}
+        data-ladder-card="decisions"
+        data-all-blocked={allBlocked}
+      >
+        {allBlocked && (
+          <div className="alert-pulse -mx-1 mb-3 flex items-center gap-2 rounded-xl bg-loss px-3 py-2.5 text-white md:-mx-2 md:px-4" role="alert" data-block-banner>
+            <span className="text-xl leading-none md:text-2xl" aria-hidden="true">🚫</span>
+            <div className="min-w-0">
+              <strong className="block text-base font-extrabold tracking-tight md:text-lg">禁止加仓</strong>
+              <span className="block text-[11px] font-semibold text-white/90 md:text-xs">
+                {model.pauseNote && position ? `总仓位超 ${position.deltaPts.toFixed(1)} 个点（约 ${money(position.overValue)}）· 反弹先减仓，下次恐慌性下跌再加` : `${model.blocked || '额度用尽'} · 现在什么都不买`}
+              </span>
+            </div>
+          </div>
+        )}
         <Heading icon="🛡" title="买入状态" />
         <div className="grid grid-cols-3 gap-1.5 md:gap-2.5">
           {model.decisions.map((d) => (
-            <article key={d.key} data-decision={d.key} data-allowed={d.allowed} className="min-w-0 rounded-xl border border-neutral/40 bg-surface-base/50 p-2 md:p-3">
+            <article key={d.key} data-decision={d.key} data-allowed={d.allowed} className={`min-w-0 rounded-xl border p-2 md:p-3 ${d.allowed ? 'border-gain/50 bg-gain/10' : 'border-loss/40 bg-loss/10'}`}>
               <div className="flex flex-col items-start gap-1 md:flex-row md:items-center md:justify-between">
                 <span className="text-sm font-bold text-ink-primary md:text-base">{d.key}</span>
                 <Badge ok={d.allowed}>{d.allowed ? '能买' : '不能买'}</Badge>
@@ -104,7 +142,7 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             </article>
           ))}
         </div>
-        {model.pauseNote && (
+        {model.pauseNote && !allBlocked && (
           <p className="mt-3 flex items-start gap-1.5 text-[11px] text-ink-secondary md:text-xs" data-pause-note>
             <span className="text-loss">⚠</span>
             <span><strong className="mr-1 text-loss">暂停加仓</strong>反弹先减仓，下次恐慌性下跌再加。</span>
@@ -124,7 +162,7 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             <div className="min-w-0">
               <div className="flex items-end justify-between gap-2">
                 <div className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
-                  <strong className="text-4xl font-extrabold tracking-tighter text-ink-primary md:text-[40px]" data-position-pct>{position.pct.toFixed(1)}%</strong>
+                  <strong className={`text-4xl font-extrabold tracking-tighter md:text-[40px] ${position.over ? 'text-loss' : 'text-ink-primary'}`} data-position-pct>{position.pct.toFixed(1)}%</strong>
                   <span className="whitespace-nowrap text-xs text-ink-secondary">/ <b className="text-ink-primary">{position.capPct}%</b> 上限</span>
                 </div>
                 <div className="whitespace-nowrap text-right tabular-nums">
@@ -173,14 +211,14 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
 
       {/* ③ 市场位置 */}
       {market && (
-        <div className={`${card} relative z-20`} data-ladder-card="market">
+        <div className={`relative z-20 rounded-2xl p-3.5 md:p-5 ${MARKET_CARD_TONE[Math.max(0, Math.min(4, model.tier ?? 0))]}`} data-ladder-card="market" data-tone={model.tier ?? 0}>
           <Heading
             icon="📈"
             title="市场位置"
             right={(
               <div className="flex items-center gap-1.5">
-                <span className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-bold" style={{ color: tierColor, background: `${tierColor}22` }} data-stage-pill>
-                  <i className="h-1.5 w-1.5 rounded-full" style={{ background: tierColor }} />第 {model.tier} 档 · {model.tierName}
+                <span className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-extrabold text-white shadow-sm md:text-sm" style={{ background: tierColor }} data-stage-pill>
+                  {(model.tier ?? 0) >= 2 ? '⚠ ' : ''}第 {model.tier} 档 · {model.tierName}
                 </span>
                 <span className="group relative">
                   <button type="button" aria-label="查看分档与仓位规则" data-rules-trigger className="grid h-8 w-8 min-h-0 place-items-center rounded-lg text-ink-muted hover:bg-buy/10 hover:text-buy focus:bg-buy/10 focus:text-buy">ⓘ</button>
@@ -199,8 +237,8 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             <div data-market="spy">
               <div className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
                 <span className="text-sm font-bold text-ink-primary">SPY</span>
-                <strong className="text-2xl font-bold tracking-tight text-ink-primary">${market.spy.toFixed(2)}</strong>
-                <span className="text-xs font-bold" style={{ color: tierColor }}>−{market.drawdownPct.toFixed(1)}%</span>
+                <strong className="text-2xl font-extrabold tracking-tight md:text-3xl" style={{ color: spyColor }}>${market.spy.toFixed(2)}</strong>
+                <span className="rounded-md px-1.5 py-0.5 text-xs font-extrabold text-white" style={{ background: spyColor }}>−{market.drawdownPct.toFixed(1)}%</span>
                 <span className="ml-auto text-[11px] text-ink-muted" title={`52 周高点 $${market.spyHigh.toFixed(2)}（${market.spyHighDate}）`}>距 52 周高点</span>
               </div>
               <Ruler
@@ -213,8 +251,8 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             <div data-market="vix">
               <div className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
                 <span className="text-sm font-bold text-ink-primary">VIX</span>
-                <strong className="text-2xl font-bold tracking-tight text-ink-primary">{market.vix.toFixed(2)}</strong>
-                <span className="text-xs font-bold" style={{ color: tierColor }}>{model.tierName}</span>
+                <strong className="text-2xl font-extrabold tracking-tight md:text-3xl" style={{ color: vixColor }}>{market.vix.toFixed(2)}</strong>
+                <span className="rounded-md px-1.5 py-0.5 text-xs font-extrabold text-white" style={{ background: vixColor }}>{VIX_MOOD[vixLevel(market.vix)]}</span>
                 <span className={`ml-auto text-[11px] ${market.trendOk ? 'text-ink-muted' : 'font-semibold text-loss'}`}>
                   SPY 200 日线 {market.trendOk ? '↑' : '↓'} {market.slopePct >= 0 ? '+' : ''}{market.slopePct.toFixed(2)}%
                 </span>
@@ -239,47 +277,19 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
                   data-tier-button={t.tier}
                   aria-pressed={selected}
                   onClick={() => setOpenTier(t.tier)}
-                  className={`min-h-11 rounded-lg border px-0.5 py-1 text-center leading-tight transition-colors md:rounded-xl ${selected ? 'border-buy bg-buy/10' : 'border-neutral/40 bg-surface-base/50 hover:border-buy/60'}`}
+                  className={`min-h-11 rounded-lg border-2 px-0.5 py-1 text-center leading-tight transition-colors md:rounded-xl ${current ? 'text-white shadow-md' : selected ? 'bg-surface-raised' : 'border-neutral/40 bg-surface-base/60 hover:border-ink-muted'}`}
+                  style={current ? { background: TIER_COLORS[t.tier], borderColor: TIER_COLORS[t.tier] } : selected ? { borderColor: TIER_COLORS[t.tier] } : undefined}
                 >
-                  <span className="flex items-center justify-center gap-1 text-[10px] font-bold text-ink-primary md:text-xs">
-                    <i className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: TIER_COLORS[t.tier] }} />{t.name}
+                  <span className={`flex items-center justify-center gap-1 text-[10px] font-extrabold md:text-xs ${current ? 'text-white' : 'text-ink-primary'}`}>
+                    {!current && <i className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: TIER_COLORS[t.tier] }} />}{t.name}
                   </span>
-                  <small className={`text-[9px] md:text-[10px] ${current ? 'font-bold text-ink-primary' : 'text-ink-muted'}`}>第 {t.tier} 档{current ? ' · 当前' : ''}</small>
+                  <small className={`text-[9px] md:text-[10px] ${current ? 'font-bold text-white/90' : 'text-ink-muted'}`}>第 {t.tier} 档{current ? ' · 现在' : ''}</small>
                 </button>
               );
             })}
           </div>
 
-          {shown && (
-            <div
-              data-tier-detail={shown.index}
-              className={`mt-2 rounded-xl p-2.5 md:p-3 ${shown.role === 'next' ? 'bg-orange-500/10' : shown.role === 'current' && shown.tqqqRoom > 0 ? 'bg-gain/10' : 'border border-neutral/40 bg-surface-base/50'}`}
-            >
-              <div className="flex items-baseline justify-between gap-2">
-                <strong className={`text-xs font-bold ${shown.role === 'next' ? 'text-orange-600 dark:text-orange-300' : shown.role === 'current' && shown.tqqqRoom > 0 ? 'text-gain' : 'text-ink-primary'}`}>
-                  {shown.role === 'next' ? `距第 ${shown.index} 档` : `第 ${shown.index} 档 · ${shown.name}`}
-                </strong>
-                <small className="text-[10px] text-ink-muted">{shown.role === 'current' ? '当前档' : '按现仓估算'}</small>
-              </div>
-              <div className="mt-1.5 grid grid-cols-3 divide-x divide-neutral/40 tabular-nums">
-                <div className="pr-2">
-                  <span className="block text-[10px] text-ink-muted md:text-[11px]">SPY</span>
-                  <b className="block text-base font-bold tracking-tight text-ink-primary md:text-xl" data-tier-spy>{shown.spyGap}</b>
-                  <small className="block text-[9px] text-ink-muted md:text-[10px]">{shown.spyTarget}</small>
-                </div>
-                <div className="px-2">
-                  <span className="block text-[10px] text-ink-muted md:text-[11px]">VIX</span>
-                  <b className="block text-base font-bold tracking-tight text-ink-primary md:text-xl" data-tier-vix>{shown.vixGap}</b>
-                  <small className="block text-[9px] text-ink-muted md:text-[10px]">{shown.vixTarget}</small>
-                </div>
-                <div className="pl-2">
-                  <span className="block text-[10px] text-ink-muted md:text-[11px]">TQQQ 还能买</span>
-                  <b className={`block text-base font-bold tracking-tight md:text-xl ${shown.tqqqRoom > 0 ? 'text-gain' : 'text-ink-primary'}`} data-tier-room>{shown.tqqqRoom > 0 ? money(shown.tqqqRoom) : '$0'}</b>
-                  <small className="block text-[9px] text-ink-muted md:text-[10px]">{shown.tqqqNote}</small>
-                </div>
-              </div>
-            </div>
-          )}
+          {shown && <TierDetailBox d={shown} money={money} />}
           {model.notes.map((note) => <p key={note} className="mt-1.5 text-[11px] font-semibold text-trim">⏳ {note}</p>)}
         </div>
       )}
@@ -325,5 +335,58 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
         </p>
       </div>
     </section>
+  );
+}
+
+/** 档位明细：三条规则用大字写清楚（SPY 跌多少、VIX 多少、TQQQ 仓位上限多少），下面一行写本档实际能买多少。 */
+function TierDetailBox({ d, money }: { d: NonNullable<ReturnType<typeof tierDetail>>; money: (value: number) => string }) {
+  const color = TIER_COLORS[Math.max(0, Math.min(4, d.index))];
+  const tick = (met: boolean | null) => (met === null ? '' : met ? '✓ ' : '✗ ');
+  const tone = (met: boolean | null) => (met === null ? 'text-ink-muted' : met ? 'text-gain' : 'text-loss');
+  const reached = d.spyMet && d.vixMet !== false;
+  let verdict: { text: string; cls: string };
+  if (d.capPct <= 0) {
+    verdict = { text: `这一档不开 TQQQ · QQQM ${d.qqqm}`, cls: 'bg-neutral/25 text-ink-primary' };
+  } else if (d.role === 'current' && d.tqqqRoom > 0) {
+    verdict = { text: `本档实际能买 TQQQ ${money(d.tqqqRoom)}（只买这一批）`, cls: 'bg-gain text-white' };
+  } else if (d.blockedBy) {
+    verdict = { text: `🚫 ${d.role === 'current' ? '本档实际能买 $0' : '到了也不能买'} —— ${d.blockedBy}（总仓位、Beta 优先于分档）`, cls: 'bg-loss text-white' };
+  } else if (d.role === 'current') {
+    verdict = { text: `本档实际能买 $0 —— ${d.tqqqNote}`, cls: 'bg-loss text-white' };
+  } else {
+    verdict = { text: `到了以后最多再加 ${d.tierAddPct.toFixed(1)}%（约 ${money(d.tierAddValue)}）`, cls: 'bg-amber-500 text-white' };
+  }
+  return (
+    <div data-tier-detail={d.index} className="mt-2 overflow-hidden rounded-xl border-2 bg-surface-raised" style={{ borderColor: color }}>
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-white" style={{ background: color }}>
+        <strong className="text-sm font-extrabold">第 {d.index} 档 · {d.name}</strong>
+        <small className="text-[11px] font-bold text-white/90">
+          {d.role === 'current' ? '现在就在这一档' : d.role === 'next' ? (reached ? '条件已到，等收盘 / 间隔' : '下一档 · 还没到') : reached ? '条件已满足' : '还没到'}
+        </small>
+      </div>
+      <div className="grid grid-cols-3 divide-x divide-neutral/40 px-1 py-2.5 tabular-nums md:py-3">
+        <div className="px-2">
+          <span className="block text-[10px] font-semibold text-ink-muted md:text-[11px]">SPY 回撤</span>
+          <b className="block text-lg font-extrabold tracking-tight text-ink-primary md:text-2xl" data-tier-spy-rule>{d.spyRule}</b>
+          <small className="block text-[10px] text-ink-muted md:text-[11px]">{d.spyRulePrice}</small>
+          <small className={`block text-[10px] font-bold md:text-[11px] ${tone(d.spyMet)}`} data-tier-spy>{tick(d.spyMet)}{d.spyNow}{d.spyMet ? '' : ` · ${d.spyGap}`}</small>
+        </div>
+        <div className="px-2">
+          <span className="block text-[10px] font-semibold text-ink-muted md:text-[11px]">VIX 收盘</span>
+          <b className="block text-lg font-extrabold tracking-tight text-ink-primary md:text-2xl" data-tier-vix-rule>{d.vixRule}</b>
+          <small className="block text-[10px] text-ink-muted md:text-[11px]">{d.vixMet === null ? '这一档不看 VIX' : '按收盘判定'}</small>
+          <small className={`block text-[10px] font-bold md:text-[11px] ${tone(d.vixMet)}`} data-tier-vix>{tick(d.vixMet)}{d.vixNow}{d.vixMet === false ? ` · ${d.vixGap}` : ''}</small>
+        </div>
+        <div className="px-2">
+          <span className="block text-[10px] font-semibold text-ink-muted md:text-[11px]">TQQQ 仓位上限</span>
+          <b className="block text-lg font-extrabold tracking-tight md:text-2xl" style={{ color: d.capPct > 0 ? color : undefined }} data-tier-cap>{d.capPct > 0 ? `${d.capPct}%` : '不开'}</b>
+          <small className="block text-[10px] text-ink-muted md:text-[11px]">你现在 {d.heldPct.toFixed(1)}%</small>
+          <small className="block text-[10px] font-bold text-ink-secondary md:text-[11px]">
+            {d.capPct > 0 ? (d.tierAddPct > 0 ? `本档可加 ${d.tierAddPct.toFixed(1)}%` : '已到本档上限') : `期权${d.optionsShare > 0 ? '能买' : '不买'}`}
+          </small>
+        </div>
+      </div>
+      <p className={`px-3 py-2 text-xs font-extrabold md:text-sm ${verdict.cls}`} data-tier-room={Math.round(d.tqqqRoom)}>{verdict.text}</p>
+    </div>
   );
 }

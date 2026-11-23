@@ -7,8 +7,16 @@ import { gateIsOpen, type TqqqGate, type TqqqTier } from './tqqqGate';
 import type { TqqqLimits } from './tqqqLimits';
 import type { PortfolioMetrics } from './types';
 
-/** 五档颜色：平静 → 紧张 → 恐慌 → 深度恐慌 → 极端（浅色、深色都看得清） */
-export const TIER_COLORS = ['#a8a8b8', '#e2a93b', '#ea7f3c', '#dc5a63', '#9f3352'] as const;
+/** 五档颜色：平静 → 紧张 → 恐慌 → 深度恐慌 → 极端。2026-11-22 用户要求更「吓人」：橙、红、暗红都加深 */
+export const TIER_COLORS = ['#9ca3af', '#f59e0b', '#ea580c', '#dc2626', '#7f1d1d'] as const;
+
+/** SPY 回撤 / VIX 各自对应的严重程度（0–4），用来给数字上色 */
+export function spyLevel(drawdownPct: number): number {
+  return drawdownPct < 5 ? 0 : drawdownPct < 10 ? 1 : drawdownPct < 15 ? 2 : drawdownPct < 20 ? 3 : 4;
+}
+export function vixLevel(vix: number): number {
+  return vix < 20 ? 0 : vix < 30 ? 1 : vix < 36 ? 2 : vix < 45 ? 3 : 4;
+}
 
 export const FALLBACK_TIERS: TqqqTier[] = [
   { tier: 0, name: '平时', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投', optionsShare: 0 },
@@ -37,6 +45,24 @@ export interface TierDetail {
   vixTarget: string;
   tqqqRoom: number;
   tqqqNote: string;
+  /** 规则本身（大字）和现在的值（小字）、满足没有 */
+  spyRule: string;
+  spyRulePrice: string;
+  spyNow: string;
+  spyMet: boolean;
+  vixRule: string;
+  vixNow: string;
+  vixMet: boolean | null;
+  /** 这一档 TQQQ 正股占总资产的上限（%），0 = 不开 */
+  capPct: number;
+  heldPct: number;
+  /** 按分档本身还能加多少（不看总仓位 / Beta） */
+  tierAddPct: number;
+  tierAddValue: number;
+  /** 卡住的原因（总仓位 / Beta）；空串 = 没卡 */
+  blockedBy: string;
+  qqqm: string;
+  optionsShare: number;
 }
 
 export interface RulerTick { at: number; label: string; price?: string }
@@ -244,5 +270,26 @@ export function tierDetail(model: LadderModel, index: number): TierDetail | null
     tqqqRoom = ctx.blocked ? 0 : Math.min(tierRoom, ctx.positionRoom, ctx.betaRoom || tierRoom);
     tqqqNote = ctx.blocked ? `分档上限 ${level.tqqqCapPct}% · ${ctx.blocked}` : `分档上限 ${level.tqqqCapPct}%`;
   }
-  return { index, name: level.name, role, spyGap, spyTarget, vixGap, vixTarget, tqqqRoom, tqqqNote };
+  const depth = market.drawdownPct;
+  const spyRule = level.tier === 0 ? '跌 < 5%' : level.tier === 1 ? '跌 5–10%' : `跌 ≥ ${level.spyDrawdownMinPct}%`;
+  const spyMet = level.tier === 0 ? depth < 5 : level.tier === 1 ? depth >= 5 && depth < 10 : depth >= level.spyDrawdownMinPct;
+  const heldPct = ctx.nav > 0 ? (ctx.tqqqValue / ctx.nav) * 100 : 0;
+  const tierAddPct = Math.max(0, level.tqqqCapPct - heldPct);
+  return {
+    index, name: level.name, role, spyGap, spyTarget, vixGap, vixTarget, tqqqRoom, tqqqNote,
+    spyRule,
+    spyRulePrice: spyTarget,
+    spyNow: `现在 −${depth.toFixed(1)}%`,
+    spyMet,
+    vixRule: level.vixCloseMin === null ? '不看' : `≥ ${level.vixCloseMin}`,
+    vixNow: `现在 ${market.vix.toFixed(2)}`,
+    vixMet: level.vixCloseMin === null ? null : market.vix >= level.vixCloseMin,
+    capPct: level.tqqqCapPct,
+    heldPct,
+    tierAddPct,
+    tierAddValue: (tierAddPct / 100) * ctx.nav,
+    blockedBy: ctx.blocked,
+    qqqm: level.qqqm,
+    optionsShare: level.optionsShare ?? 0,
+  };
 }
