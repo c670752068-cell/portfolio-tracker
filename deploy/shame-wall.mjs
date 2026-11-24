@@ -6,11 +6,13 @@
 //   · 已经卖掉的：决策日志里的买卖按先进先出配对算实亏；卖价没记录的按卖出当天收盘价。
 //     期权也算（一张 = 100 股；决策日志里期权只记到标的，不分行权价）；期权卖价没记录就标「卖价待补」，
 //     去决策日志补上卖出价才算得出亏多少。
+//     10-12 之前就拿着的底仓没有买入记录：用读空恢复时记下、后来作废的那条买入里的券商整仓均价
+//     还原出底仓成本，先进先出时最先卖掉它（没有买入日期，教训写「10-12 之前买的」）。
 // 只挂亏损 ≥ 10% 的（卖价待补的先挂上）。排序（2026-11-24 用户要求）：确认卖出 = 确认亏损，
 // 已卖的置顶、按亏损金额从大到小；卖价待补的排在已卖最后；还拿着的在下面，按亏损幅度从大到小。
 // 每条配一句教训（买的时候在第几档）。
 
-import { isDustTrade } from './decision-log.mjs';
+import { RESTORE_VOID_REASON, isDustTrade } from './decision-log.mjs';
 
 export const SHAME_MIN_LOSS_PCT = 10;
 const LEVERAGED = new Set(['TQQQ', 'SOXL', 'TSLL', 'NVDL', 'FNGU', 'FAS', 'UDOW', 'NAIL', 'UPRO', 'SPXL', 'TECL', 'SQQQ', 'QLD', 'SSO']);
@@ -24,6 +26,40 @@ function finite(value) {
 }
 const norm = (symbol) => String(symbol || '').trim().toUpperCase().replace(/^US\./, '');
 const dateOf = (iso) => (typeof iso === 'string' ? iso.slice(0, 10) : null);
+const groupKey = (t) => `${norm(t.symbol)}|${t.asset_type === 'option' ? 'option' : 'stock'}`;
+
+/**
+ * 10-12 之前就拿着的仓位，决策日志里没有买入记录；卖掉时先进先出要先吃掉这部分底仓。
+ * 读空恢复时记下、后来作废的那几条买入，带着券商的整仓均价：取每个标的最早的一条，
+ * 减掉它之前日志里真买的，剩下的就是底仓（数量、成本）。底仓没有买入日期，不出买入记录。
+ */
+function openingLots(trades, live) {
+  const earliest = new Map();
+  const restores = trades
+    .filter((t) => t && t.voided === true && t.voided_reason === RESTORE_VOID_REASON && t.side === 'BUY')
+    .sort((a, b) => String(a.trade_time).localeCompare(String(b.trade_time)));
+  for (const t of restores) if (!earliest.has(groupKey(t))) earliest.set(groupKey(t), t);
+  const lots = new Map();
+  for (const [key, restore] of earliest) {
+    const qty = finite(restore.qty);
+    const price = finite(restore.price);
+    if (!(qty > 0) || !(price > 0)) continue;
+    let heldQty = 0;
+    let heldCost = 0;
+    const before = live
+      .filter((t) => groupKey(t) === key && String(t.trade_time) <= String(restore.trade_time))
+      .sort((a, b) => String(a.trade_time).localeCompare(String(b.trade_time)));
+    for (const t of before) {
+      const q = finite(t.qty) ?? 0;
+      if (t.side === 'BUY' && finite(t.price) > 0) { heldQty += q; heldCost += q * finite(t.price); }
+      if (t.side === 'SELL' && heldQty > 0) { const left = Math.max(0, heldQty - q); heldCost *= left / heldQty; heldQty = left; }
+    }
+    const openQty = qty - heldQty;
+    const openCost = qty * price - heldCost;
+    if (openQty > 1e-9 && openCost > 0) lots.set(key, { qty: openQty, price: openCost / openQty, record: null });
+  }
+  return lots;
+}
 
 function buyRecord(trade, tierAt) {
   const date = dateOf(trade.trade_time);
@@ -96,14 +132,15 @@ export function buildShameWall({ positions = [], trades = [], closeAt = () => nu
   for (const t of live) {
     const assetType = t.asset_type === 'option' ? 'option' : 'stock';
     const symbol = norm(t.symbol);
-    const key = `${symbol}|${assetType}`;
-    if (!groups.has(key)) groups.set(key, { symbol, assetType, list: [] });
+    const key = groupKey(t);
+    if (!groups.has(key)) groups.set(key, { key, symbol, assetType, list: [] });
     groups.get(key).list.push(t);
   }
-  for (const { symbol, assetType, list } of groups.values()) {
+  const opening = openingLots(Array.isArray(trades) ? trades : [], live);
+  for (const { key, symbol, assetType, list } of groups.values()) {
     const multiplier = assetType === 'option' ? OPTION_MULTIPLIER : 1;
     list.sort((a, b) => String(a.trade_time).localeCompare(String(b.trade_time)));
-    const lots = [];
+    const lots = opening.has(key) ? [{ ...opening.get(key) }] : [];
     // pending = 卖价没记录（期权没有收盘价可补）的那部分成本
     const closed = { cost: 0, proceeds: 0, pendingCost: 0, buys: [], sells: [] };
     for (const t of list) {
@@ -130,7 +167,7 @@ export function buildShameWall({ positions = [], trades = [], closeAt = () => nu
         } else {
           closed.pendingCost += take * lot.price * multiplier;
         }
-        if (!closed.buys.includes(lot.record)) closed.buys.push(lot.record);
+        if (lot.record && !closed.buys.includes(lot.record)) closed.buys.push(lot.record);
         lot.qty -= take;
         remaining -= take;
         matched = true;

@@ -152,3 +152,53 @@ describe('耻辱柱不算已作废的成交', () => {
     expect(wall.entries[0].buys.map((b: { date: string; qty: number }) => [b.date, b.qty])).toEqual([['2026-11-20', 3]]);
   });
 });
+
+describe('耻辱柱：10-12 之前的底仓用作废的读空恢复记录还原成本', () => {
+  const restore = (o: Record<string, unknown>) => trade({ side: 'BUY', voided: true, voided_reason: '读空恢复重复记账', ...o });
+
+  it('AVL：恢复记录 75 @ 32.541745 减掉 10-22 真买的 25 @ 29.614213，底仓 50 @ 34.00551 先卖掉', () => {
+    const wall = buildShameWall({
+      trades: [
+        trade({ symbol: 'AVL', side: 'BUY', qty: 25, price: 29.614213, trade_time: '2026-10-22T20:30:00Z' }),
+        restore({ symbol: 'AVL', qty: 75, price: 32.541745, trade_time: '2026-10-30T20:30:00Z' }),
+        restore({ symbol: 'AVL', qty: 75, price: 32.541745, trade_time: '2026-11-09T21:30:00Z' }),
+        trade({ symbol: 'AVL', side: 'SELL', qty: 75, price: 12, trade_time: '2026-11-18T21:30:00Z' }),
+      ],
+      tierAt,
+    });
+    const avl = wall.entries.find((e: { label: string }) => e.label === 'AVL');
+    expect(avl.cost).toBeCloseTo(75 * 32.541745, 4);
+    expect(avl.value).toBeCloseTo(75 * 12, 6);
+    // 作废的恢复记录不出买入记录；底仓也没有买入日期
+    expect(avl.buys.map((b: { date: string; qty: number }) => [b.date, b.qty])).toEqual([['2026-10-22', 25]]);
+  });
+
+  it('PDD 期权：只有作废的恢复记录和一笔卖出——底仓成本 $286.51 挂上、卖价待补、写「10-12 之前买的」', () => {
+    const wall = buildShameWall({
+      trades: [
+        restore({ symbol: 'PDD', asset_type: 'option', qty: 1, price: 2.865082, trade_time: '2026-10-30T20:30:00Z' }),
+        restore({ symbol: 'PDD', asset_type: 'option', qty: 1, price: 2.865082, trade_time: '2026-11-23T21:30:00Z' }),
+        trade({ symbol: 'PDD', side: 'SELL', asset_type: 'option', qty: 1, price: null, trade_time: '2026-11-23T21:30:00Z' }),
+      ],
+      tierAt,
+    });
+    const pdd = wall.entries.find((e: { label: string }) => e.label === 'PDD 期权');
+    expect(pdd).toMatchObject({ status: 'sold', pricePending: true, pnl: null, buys: [], lesson: '10-12 之前买的，没有买入记录' });
+    expect(pdd.cost).toBeCloseTo(286.5082, 4);
+  });
+
+  it('恢复记录全是日志里真买过的（NVDA 20 → 恢复 20）：没有底仓，不多算', () => {
+    const wall = buildShameWall({
+      trades: [
+        trade({ symbol: 'NVDA', side: 'BUY', qty: 20, price: 216.375716, trade_time: '2026-10-16T20:30:00Z' }),
+        restore({ symbol: 'NVDA', qty: 20, price: 216.375716, trade_time: '2026-10-30T20:30:00Z' }),
+        trade({ symbol: 'NVDA', side: 'SELL', qty: 20, price: 150, trade_time: '2026-11-20T21:30:00Z' }),
+      ],
+      tierAt,
+    });
+    const nvda = wall.entries.find((e: { label: string }) => e.label === 'NVDA');
+    expect(nvda.cost).toBeCloseTo(20 * 216.375716, 4);
+    expect(nvda.buys).toHaveLength(1);
+  });
+});
+

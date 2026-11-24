@@ -68,6 +68,8 @@ export function normalizeDecisionLog(value) {
 // 真清仓以后再以分毫不差的均价买回同样数量，现实里不会发生。
 export const POSITIONS_SEEN_LIMIT = 500;
 export const RESTORED_COST_TOLERANCE = 1e-5;
+/** 已经记进去的读空恢复买入，作废时写的原因（耻辱柱靠它找 10-12 之前底仓的券商均价）。 */
+export const RESTORE_VOID_REASON = '读空恢复重复记账';
 
 const normSymbol = (value) => String(value || '').trim().toUpperCase().replace(/^US\./, '');
 
