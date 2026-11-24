@@ -1,6 +1,10 @@
-// 日志页的仓位标注：按 1 倍市值算仓位（现金和现金类 ETF 算空仓），对照当前的仓位上限。
+// 日志页的仓位标注：现金和现金类 ETF 算空仓，对照当前的仓位上限。
+// 2026-11-24 起按本金口径（capitalBase.ts）：每个持仓取成本和市值里大的、除以本金（总资产 + 浮亏），
+// 跌了不会空出仓位，避免越跌越加。
 // 只做提醒，防止不小心买多，不自动交易。
 import { buildOptionBudget, type OptionBudgetLine } from './allocation';
+import { isCashEquivalent } from './assetClass';
+import { capitalBase, committedValue, type CapitalBase } from './capitalBase';
 import { cnnScoreFrom } from './marketStatusBar';
 import type { PanicDrop } from './panicDrop';
 import type { PortfolioMetrics, QuantAnalysisSnapshot } from './types';
@@ -34,6 +38,8 @@ export interface PositionGuard {
   tqqqOptions: number;
   /** 期权额度（和总览一样，按买入成本算）：总共 5%，其中 TQQQ 期权 3%；没超看还剩多少，超了看超出多少。 */
   options: { total: OptionBudgetLine; tqqq: OptionBudgetLine };
+  /** 本金口径：本金 = 总资产 + 浮亏 */
+  basis?: CapitalBase;
 }
 
 export function positionCap({ panicOpen, cnn, vix }: CapSignals): number | null {
@@ -61,11 +67,13 @@ export function positionGuard(
   tqqqGateOpen?: boolean | null,
 ): PositionGuard | null {
   if (!metrics || !(metrics.totalValue > 0)) return null;
-  const positionPct = (1 - metrics.liquidityValue / metrics.totalValue) * 100;
+  const basis = capitalBase(metrics);
+  const committed = committedValue(metrics, (metric) => !isCashEquivalent(metric.holding));
+  const positionPct = basis.base > 0 ? (committed / basis.base) * 100 : 0;
   const tqqqShares = metrics.holdingsMetrics
     .filter((metric) => metric.holding.assetType !== 'option' && metric.holding.symbol.trim().toUpperCase() === 'TQQQ')
     .reduce((sum, metric) => sum + Math.abs(metric.marketValue), 0);
-  const budget = buildOptionBudget(metrics);
+  const budget = buildOptionBudget(metrics, basis.base);
   const tqqqOptions = budget.tqqq.marketValue;
   const capPct = positionCap(signals);
   const over = capPct === null ? 0 : positionPct - capPct;
@@ -73,7 +81,7 @@ export function positionGuard(
     positionPct,
     capPct,
     overPct: over > 0 ? over : null,
-    overValue: over > 0 ? metrics.totalValue * over / 100 : null,
+    overValue: over > 0 ? basis.base * over / 100 : null,
     signals,
     tqqqBlocked: tqqqGateOpen !== undefined
       ? tqqqGateOpen !== true && tqqqShares + tqqqOptions > 0
@@ -82,6 +90,7 @@ export function positionGuard(
     tqqqShares,
     tqqqOptions,
     options: { total: budget.total, tqqq: budget.tqqq },
+    basis,
   };
 }
 

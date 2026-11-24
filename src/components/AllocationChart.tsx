@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import type { DisplayCurrency, ExchangeRates, PortfolioMetrics, QuantAnalysisSnapshot } from '../types';
 import { formatPct, formatSignedPct } from '../format';
+import { capitalBase } from '../capitalBase';
 import {
   buildAllocationSlices,
   buildEffectiveExposureSlices,
@@ -41,7 +42,7 @@ export function AllocationChart({ metrics, displayCurrency, rates, analysisSnaps
   const totalExposure = slices.reduce((sum, slice) => sum + slice.value, 0);
   const totalExposurePct = metrics.totalValue > 0 ? totalExposure / metrics.totalValue : 0;
   const hasEstimatedOptions = effective && slices.some((slice) => slice.estimated);
-  const optionBudget = buildOptionBudget(metrics);
+  const optionBudget = buildOptionBudget(metrics, capitalBase(metrics).base);
   const leverageBudget = buildLeverageBudget(metrics);
 
   if (slices.length === 0) {
@@ -344,7 +345,7 @@ function OptionBudgetCard({
         {formatDisplayMoney(line.value, displayCurrency, rates)}
       </p>
       <p className="mt-0.5 text-[10px] tabular-nums text-ink-secondary">
-        占总资产 {formatPct(line.weight)} · 上限 {formatPct(line.cap)}
+        占本金 {formatPct(line.weight)} · 上限 {formatPct(line.cap)}
       </p>
       {line.value > 0 && (
         <p className="mt-0.5 text-[10px] tabular-nums text-ink-muted" data-option-cost="true">

@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import type { DecisionAction } from './decisionAction';
 import { pollWhileVisible } from './pollWhileVisible';
 import { getServerTqqqGateUrl } from './runtimeConfig';
+import { capitalBase, committedShares } from './capitalBase';
 import type { PortfolioMetrics } from './types';
 
 export interface TqqqGateCondition {
@@ -167,10 +168,11 @@ export interface TqqqRoom {
   itchLossRange: [number, number];
 }
 
+/** 分档额度按本金口径：TQQQ 正股取成本和市值里大的，除以本金（总资产 + 浮亏）；跌了不会空出额度。 */
 export function tqqqRoom(gate: TqqqGate | null, metrics: PortfolioMetrics | null): TqqqRoom | null {
   if (!metrics || !(metrics.totalValue > 0)) return null;
-  const nav = metrics.totalValue;
-  const heldValue = tqqqSharesValue(metrics);
+  const nav = capitalBase(metrics).base;
+  const heldValue = committedShares(metrics, 'TQQQ');
   const allowedPct = gateIsOpen(gate) ? gate!.allowedWeightPct ?? 0 : 0;
   const allowedValue = (nav * allowedPct) / 100;
   const maxPct = gate?.config?.maxWeightPct ?? 30;

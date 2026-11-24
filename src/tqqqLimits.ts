@@ -49,7 +49,7 @@ export function tqqqLimits({ gate, metrics, guard, beta, tqqqBeta, bearMode = fa
   });
 
   if (guard && guard.capPct !== null) {
-    const room = Math.max(0, ((guard.capPct - guard.positionPct) / 100) * nav);
+    const room = Math.max(0, ((guard.capPct - guard.positionPct) / 100) * (guard.basis?.base ?? nav));
     lines.push({
       kind: 'total', label: '总仓位', room,
       text: `仓位 ${guard.positionPct.toFixed(1)}%，上限 ${guard.capPct}%${guard.overPct !== null ? `，超了 ${guard.overPct.toFixed(1)} 个点` : ''}`,

@@ -100,7 +100,8 @@ export function buildAllocationSlices(
  * 没有成本的按当前市值算，并记下几张。空头期权取绝对值，免得和多头互相抵掉；
  * TQQQ 正股和杠杆 ETF 不算在这里。
  */
-export function buildOptionBudget(metrics: PortfolioMetrics): OptionBudgetSummary {
+/** denominator：额度按多少总额算，默认今天的总资产；仓位提醒传「本金」（capitalBase.ts）。 */
+export function buildOptionBudget(metrics: PortfolioMetrics, denominator: number = metrics.totalValue): OptionBudgetSummary {
   const tqqq = emptyUsage();
   const other = emptyUsage();
 
@@ -125,9 +126,9 @@ export function buildOptionBudget(metrics: PortfolioMetrics): OptionBudgetSummar
     market: tqqq.market + other.market,
     missing: tqqq.missing + other.missing,
   };
-  const total = optionBudgetLine(sum, metrics.totalValue, OPTION_BUDGET_CAPS.total);
-  const tqqqLine = optionBudgetLine(tqqq, metrics.totalValue, OPTION_BUDGET_CAPS.tqqq);
-  const otherLine = optionBudgetLine(other, metrics.totalValue, OPTION_BUDGET_CAPS.other);
+  const total = optionBudgetLine(sum, denominator, OPTION_BUDGET_CAPS.total);
+  const tqqqLine = optionBudgetLine(tqqq, denominator, OPTION_BUDGET_CAPS.tqqq);
+  const otherLine = optionBudgetLine(other, denominator, OPTION_BUDGET_CAPS.other);
   return {
     total,
     tqqq: tqqqLine,

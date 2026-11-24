@@ -15,9 +15,16 @@ function metrics(): PortfolioMetrics {
       holding('TQQQ', 15_523.75),
       holding('TQQQ 270115C70', 717.93, { assetType: 'option', option: { underlying: 'TQQQ' } }),
       holding('UDOW', 1_000),
+      holding('OTHER', 80_758.32),
       holding('SGOV', 80_000, { cashEquivalent: true }),
     ],
   } as unknown as PortfolioMetrics;
+}
+
+// 仓位低的版本：非现金持仓一共 $30,000（16.7%）
+function lowMetrics(): PortfolioMetrics {
+  const base = metrics();
+  return { ...base, holdingsMetrics: base.holdingsMetrics.map((m) => (m.holding.symbol === 'OTHER' ? { ...m, marketValue: 12_758.32 } : m)) } as unknown as PortfolioMetrics;
 }
 
 // 现在的情况：11-05 恐慌窗口开着，CNN 19.85，VIX 28.18
@@ -70,7 +77,7 @@ describe('仓位上限用到的三个信号', () => {
 });
 
 describe('日志页的仓位标注', () => {
-  it('仓位按 1 倍市值算，现金和现金类 ETF 算空仓；超出多少写清楚', () => {
+  it('没有成本数据时：仓位 = 市值 ÷ 总资产，现金和现金类 ETF 算空仓；超出多少写清楚', () => {
     const guard = positionGuard(metrics(), -6, OPEN)!;
     // (180000 − 82000) ÷ 180000
     expect(guard.positionPct).toBeCloseTo(54.44, 2);
@@ -78,6 +85,20 @@ describe('日志页的仓位标注', () => {
     expect(guard.overPct).toBeCloseTo(4.44, 2);
     expect(guard.overValue).toBeCloseTo(8_000, 0);
     expect(guard.signals).toEqual(OPEN);
+  });
+
+  it('本金口径：TQQQ 亏了，仓位按成本 ÷（总资产 + 浮亏）算，不会因为跌了显得变少', () => {
+    const base = metrics();
+    const withCost = {
+      ...base,
+      holdingsMetrics: base.holdingsMetrics.map((m) => (m.holding.symbol === 'TQQQ' ? { ...m, cost: 23_000, costKnown: true } : m)),
+    } as unknown as PortfolioMetrics;
+    const guard = positionGuard(withCost, -6, OPEN)!;
+    const capital = 180_000 + (23_000 - 15_523.75);
+    expect(guard.basis).toEqual({ base: capital, nav: 180_000, paperLoss: 23_000 - 15_523.75 });
+    expect(guard.positionPct).toBeCloseTo(((23_000 + 717.93 + 1_000 + 80_758.32) / capital) * 100, 9);
+    expect(guard.positionPct).toBeGreaterThan(54.44);
+    expect(guard.overValue).toBeCloseTo(capital * (guard.positionPct - 50) / 100, 6);
   });
 
   it('上限不再看 SPY 跌多少：SPY -25% 没有恐慌窗口也是 30%', () => {
@@ -91,7 +112,7 @@ describe('日志页的仓位标注', () => {
   });
 
   it('没超就不算超出', () => {
-    const low = { ...metrics(), liquidityValue: 150_000 } as PortfolioMetrics;
+    const low = lowMetrics();
     expect(positionGuard(low, -6, OPEN)).toMatchObject({ capPct: 50, overPct: null, overValue: null });
   });
 
@@ -125,7 +146,7 @@ describe('卡片上的徽章', () => {
   });
 
   it('没超', () => {
-    const low = { ...metrics(), liquidityValue: 150_000 } as PortfolioMetrics;
+    const low = lowMetrics();
     expect(positionBadge(positionGuard(low, -6, OPEN))).toEqual({ text: '仓位 16.7% · 上限 50% · 没超', over: false });
   });
 

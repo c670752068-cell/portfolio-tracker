@@ -306,12 +306,22 @@ export function evaluateTqqqGate({ spy = [], vix = [], live = null, config = TQQ
   };
 }
 
-/** 账户里的 TQQQ：正股股数和市值、期权张数、总资产。positions 是券商持仓快照的 positions。 */
+/**
+ * 账户里的 TQQQ：正股股数和市值、期权张数。positions 是券商持仓快照的 positions。
+ * 占比按本金口径（2026-11-24，和网页 src/capitalBase.ts 一样）：TQQQ 正股取成本和市值里大的，
+ * 除以本金（总资产 + 全部持仓的浮亏）——跌了不会空出额度，避免越跌越加。
+ * nav = 本金（推送里的「约 $X」也按它算），marketNav = 今天的总资产。
+ */
 export function tqqqHoldings(positions = [], nav = null) {
   let shares = 0;
   let sharesValue = 0;
+  let committed = 0;
   let optionContracts = 0;
+  let paper = 0;
   for (const item of Array.isArray(positions) ? positions : []) {
+    const cost = finite(item?.cost_basis);
+    const market = finite(item?.market_value) ?? 0;
+    if (cost !== null && cost > 0) paper += market - cost;
     const symbol = String(item?.symbol || '').trim().toUpperCase().replace(/^US\./, '');
     if (symbol !== 'TQQQ') continue;
     const qty = finite(item?.qty ?? item?.quantity) ?? 0;
@@ -319,16 +329,20 @@ export function tqqqHoldings(positions = [], nav = null) {
       optionContracts += Math.abs(qty);
     } else {
       shares += qty;
-      sharesValue += Math.abs(finite(item?.market_value) ?? 0);
+      sharesValue += Math.abs(market);
+      committed += cost !== null && cost > 0 ? Math.max(cost, Math.abs(market)) : Math.abs(market);
     }
   }
-  const total = finite(nav);
+  const marketNav = finite(nav);
+  const base = marketNav !== null && marketNav > 0 ? marketNav + Math.max(0, -paper) : marketNav;
   return {
     shares,
     sharesValue,
+    committedValue: committed,
     optionContracts,
-    nav: total,
-    weightPct: total !== null && total > 0 ? (sharesValue / total) * 100 : null,
+    nav: base,
+    marketNav,
+    weightPct: base !== null && base > 0 ? (committed / base) * 100 : null,
   };
 }
 

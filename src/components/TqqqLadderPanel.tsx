@@ -97,7 +97,7 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
   const scenario = regimeScenario(regime, {
     spy: null, qqqm: null, tqqq: null,
     tqqqHeld: position?.tqqqValue ?? 0,
-    qqqmHeld: position ? (position.qqqmPct / 100) * position.nav : 0,
+    qqqmHeld: position?.qqqmValue ?? 0,
     roomValue: 0,
   });
   const worstScale = Math.max(1, scenario.tqqqLoss[1], scenario.qqqmLoss[1]);
@@ -202,8 +202,8 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             )}
           </div>
           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 border-t border-neutral/40 pt-2.5 text-[11px] text-ink-secondary tabular-nums">
-            <span>总资产 <b className="text-ink-primary">{money(position.nav)}</b></span>
-            <span>TQQQ 正股 <b className="text-ink-primary">{position.tqqqPct.toFixed(1)}%</b></span>
+            <span data-capital-base>本金 <b className="text-ink-primary">{money(position.base)}</b>{position.paperLoss > 0 ? <>（总资产 {money(position.nav)} + 浮亏 {money(position.paperLoss)}）</> : null}</span>
+            <span>按成本：TQQQ 正股 <b className="text-ink-primary">{position.tqqqPct.toFixed(1)}%</b></span>
             <span>QQQM <b className="text-ink-primary">{position.qqqmPct.toFixed(1)}%</b></span>
             <span>期权成本 <b className={position.optionOver ? 'text-loss' : 'text-ink-primary'}>{position.optionCostPct.toFixed(1)}% / {position.optionCapPct.toFixed(0)}%</b></span>
           </div>

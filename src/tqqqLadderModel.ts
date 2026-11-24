@@ -1,6 +1,7 @@
 // TQQQ 分档与仓位模块的数据整理（2026-11-22 按 ChatGPT 设计稿重做）：
 // 买入状态（TQQQ / QQQM / 期权）、当前总仓位、市场位置（SPY / VIX 刻度尺、五档）、情景亏损。
 // 只做计算，不画界面；界面在 components/TqqqLadderPanel.tsx。
+import { capitalBase, committedShares } from './capitalBase';
 import type { PortfolioBeta } from './portfolioBeta';
 import type { PositionGuard } from './positionGuard';
 import type { SellWatch } from './sellWatch';
@@ -114,7 +115,9 @@ export interface LadderModel {
   pauseNote: boolean;
   position: {
     pct: number; capPct: number | null; over: boolean; deltaPts: number; overValue: number; roomValue: number;
-    nav: number; tqqqPct: number; tqqqValue: number; tqqqOptionValue: number; qqqmPct: number;
+    /** nav = 今天的总资产；base = 本金（总资产 + 浮亏）；下面的占比都是「成本和市值取大 ÷ 本金」 */
+    nav: number; base: number; paperLoss: number;
+    tqqqPct: number; tqqqValue: number; tqqqOptionValue: number; qqqmPct: number; qqqmValue: number;
     optionCostPct: number; optionCapPct: number; optionOver: boolean; optionOverValue: number; optionCost: number;
     cnn: number | null; signalVix: number | null; panicOpen: boolean | null;
   } | null;
@@ -137,6 +140,7 @@ export interface LadderModel {
   /** 现在这一步（当前档、收盘已跌到的台阶） */
   step: TqqqStep | null;
   /** 算各档额度用的中间量 */
+  /** 算各档额度用（本金口径）：tqqqValue = TQQQ 正股占用（成本和市值取大），nav = 本金（总资产 + 浮亏） */
   ctx: { positionRoom: number; betaRoom: number; tqqqValue: number; nav: number; limits: TqqqLimits | null; blocked: string };
 }
 
@@ -169,8 +173,14 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
 }): LadderModel {
   const tiers = gate?.config?.tiers ?? FALLBACK_TIERS;
   const tier = gate && gate.state !== 'unknown' && gate.tier !== undefined ? gate.tier : null;
-  const nav = metrics?.totalValue ?? 0;
+  // 本金口径（2026-11-24）：能买多少按「成本和市值取大 ÷ 本金」，跌了不会空出额度。
+  // Beta、情景亏损仍按市值（marketNav、tqqqValue）。
+  const basis = guard?.basis ?? capitalBase(metrics);
+  const marketNav = metrics?.totalValue ?? 0;
+  const nav = basis.base > 0 ? basis.base : marketNav;
   const tqqqValue = heldValue(metrics, 'TQQQ');
+  const tqqqCommitted = committedShares(metrics, 'TQQQ');
+  const qqqmCommitted = committedShares(metrics, 'QQQM');
 
   // ── 总仓位、Beta：优先于分档 ──
   const capPct = guard?.capPct ?? null;
@@ -181,7 +191,7 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   if (posAtCap) blocked = posOver ? '总仓位已超' : '总仓位到上限';
   else if (betaAtCap) blocked = 'Beta 到上限';
   const positionRoom = guard && capPct !== null ? Math.max(0, ((capPct - guard.positionPct) / 100) * nav) : 0;
-  const betaRoom = beta && beta.cap !== null && tqqqBeta && tqqqBeta > 0 ? Math.max(0, ((beta.cap - beta.beta) / tqqqBeta) * nav) : 0;
+  const betaRoom = beta && beta.cap !== null && tqqqBeta && tqqqBeta > 0 ? Math.max(0, ((beta.cap - beta.beta) / tqqqBeta) * marketNav) : 0;
 
   // ── 档内台阶：200 日线走下坡（服务器用熊市表）或选了熊市视角，用熊市表 ──
   const steps = gate?.config?.steps ?? FALLBACK_TQQQ_STEPS;
@@ -207,7 +217,7 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   const checking = guard === null || capPct === null || beta === null;
   // QQQM：这一步给 0 就只做定投；给了就看手里的 QQQM 到没到这一步的上限
   const stepQqqmPct = stepNow?.qqqm ?? 0;
-  const qqqmRoom = nav > 0 ? Math.max(0, (stepQqqmPct / 100) * nav - heldValue(metrics, 'QQQM')) : 0;
+  const qqqmRoom = nav > 0 ? Math.max(0, (stepQqqmPct / 100) * nav - qqqmCommitted) : 0;
   const qqqmAllowed = !blocked && !checking && tier !== null && stepQqqmPct > 0 && qqqmRoom > 0;
   let qqqmDetail: string;
   if (blocked) qqqmDetail = blocked;
@@ -273,8 +283,9 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
       deltaPts: Math.abs(guard.positionPct - capPct),
       overValue: guard.overValue ?? 0,
       roomValue: positionRoom,
-      nav, tqqqPct: (tqqqValue / nav) * 100, tqqqValue, tqqqOptionValue: tqqqOptionValue(metrics),
-      qqqmPct: (heldValue(metrics, 'QQQM') / nav) * 100,
+      nav: marketNav, base: nav, paperLoss: basis.paperLoss,
+      tqqqPct: (tqqqCommitted / nav) * 100, tqqqValue, tqqqOptionValue: tqqqOptionValue(metrics),
+      qqqmPct: (qqqmCommitted / nav) * 100, qqqmValue: heldValue(metrics, 'QQQM'),
       optionCostPct: (optionLine?.weight ?? 0) * 100, optionCapPct,
       optionOver: optionLine?.overLimit ?? false, optionOverValue: optionLine?.overByValue ?? 0, optionCost: optionLine?.value ?? 0,
       cnn: guard.signals.cnn, signalVix: guard.signals.vix, panicOpen: guard.signals.panicOpen,
@@ -289,7 +300,7 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
     steps,
     stepTable,
     step: stepNow,
-    ctx: { positionRoom, betaRoom, tqqqValue, nav, limits, blocked },
+    ctx: { positionRoom, betaRoom, tqqqValue: tqqqCommitted, nav, limits, blocked },
   };
 }
 

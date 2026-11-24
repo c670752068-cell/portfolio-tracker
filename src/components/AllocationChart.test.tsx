@@ -85,9 +85,9 @@ describe('AllocationChart', () => {
 
     expect(html).toContain('期权（总计）');
     expect(html).toContain('$7,000.00');
-    expect(html).toContain('占总资产 7.00% · 上限 5.00%');
-    expect(html).toContain('占总资产 4.00% · 上限 3.00%');
-    expect(html).toContain('占总资产 3.00% · 上限 2.00%');
+    expect(html).toContain('占本金 7.00% · 上限 5.00%');
+    expect(html).toContain('占本金 4.00% · 上限 3.00%');
+    expect(html).toContain('占本金 3.00% · 上限 2.00%');
     expect(html).toContain('期权预算超限');
     expect(html).toContain('暂停新增期权');
     expect(html.match(/已超出 \$1,000\.00/g)).toHaveLength(2);
@@ -121,10 +121,11 @@ describe('AllocationChart', () => {
     );
 
     expect(html).toContain('$6,500.00');
-    expect(html).toContain('占总资产 6.50% · 上限 3.00%');
+    // 本金 = 总资产 $100,000 + 期权浮亏 $2,624.61；额度 3% = $3,078.74
+    expect(html).toContain('占本金 6.33% · 上限 3.00%');
     expect(html).toContain('买入成本 $6,500.00 · 现值 $3,875.39');
     expect(html).toContain('(-40.38%)');
-    expect(html).toContain('已超出 $3,500.00');
+    expect(html).toContain('已超出 $3,421.26');
     expect(html).not.toContain('剩余额度 $1,');
   });
 });

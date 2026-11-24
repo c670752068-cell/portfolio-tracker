@@ -175,7 +175,21 @@ describe('持仓与推送事件', () => {
       { symbol: 'TQQQ', asset_type: 'option', qty: 2, market_value: 300 },
       { symbol: 'QQQ', asset_type: 'etf', qty: 10, market_value: 6000 },
     ], 100_000);
-    expect(holdings).toEqual({ shares: 150, sharesValue: 7500, optionContracts: 2, nav: 100_000, weightPct: 7.5 });
+    expect(holdings).toMatchObject({ shares: 150, sharesValue: 7500, optionContracts: 2, nav: 100_000, weightPct: 7.5 });
+  });
+
+  it('本金口径：TQQQ 亏了 30%，占比按成本 ÷（总资产 + 浮亏）算，不会因为跌了显得变少', () => {
+    // 2026-11-23 的真实读数：TQQQ 成本 $24,421、市值 $16,881；全部持仓浮亏 $18,112；总资产 $167,635
+    const holdings = tqqqHoldings([
+      { symbol: 'TQQQ', asset_type: 'etf', qty: 365, cost_basis: 24_420.94, market_value: 16_881.25 },
+      { symbol: 'QQQM', asset_type: 'stock', qty: 90, cost_basis: 25_260.45, market_value: 23_658.31 },
+      { symbol: 'NVDA', asset_type: 'stock', qty: 110, cost_basis: 21_177.73, market_value: 12_207.73 },
+    ], 167_635);
+    expect(holdings.marketNav).toBe(167_635);
+    expect(holdings.nav).toBeCloseTo(167_635 + (24_420.94 - 16_881.25) + (25_260.45 - 23_658.31) + (21_177.73 - 12_207.73), 4);
+    expect(holdings.committedValue).toBeCloseTo(24_420.94, 4);
+    expect(holdings.weightPct).toBeCloseTo((24_420.94 / holdings.nav!) * 100, 6);
+    expect(holdings.weightPct).toBeGreaterThan((16_881.25 / 167_635) * 100);
   });
 
   it('第一次运行（含从旧闸门升级过来）只记状态不推送', () => {

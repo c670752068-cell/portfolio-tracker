@@ -26,7 +26,7 @@ export function PositionGuardBar({ guard, displayCurrency, rates }: {
     <div
       data-position-guard="true"
       className={`space-y-1 rounded-xl border px-2.5 py-1.5 text-[11px] tabular-nums ${warn ? 'border-loss/40 bg-loss/10' : 'border-neutral/35 bg-surface-overlay'}`}
-      title="仓位按 1 倍市值算：现金和现金类 ETF（SGOV 等）算空仓，杠杆 ETF 不折算。仅作提醒，不自动交易。"
+      title="仓位按本金算：每个持仓取买入成本和市值里大的，除以本金（总资产 + 浮亏），跌了不会空出仓位；现金和现金类 ETF（SGOV 等）算空仓，杠杆 ETF 不折算。仅作提醒，不自动交易。"
     >
       <p className="flex flex-wrap items-baseline justify-between gap-x-2">
         <span>当前仓位 <strong className={`text-sm ${guard.overPct !== null ? 'text-loss' : 'text-ink-primary'}`}>{guard.positionPct.toFixed(1)}%</strong></span>
