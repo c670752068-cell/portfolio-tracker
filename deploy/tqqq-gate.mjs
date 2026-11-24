@@ -35,6 +35,59 @@ export const TQQQ_TIERS = Object.freeze([
   Object.freeze({ tier: 4, name: '极端', spyDrawdownMinPct: 20, vixCloseMin: 45, tqqqCapPct: 30, qqqm: '可以加', optionsShare: 1 }),
 ]);
 
+// 档内台阶（2026-11-24，muse 研究报告「SPY 回撤分档：档内仓位怎么随跌幅逐步加」，方案 C：每跌 2.5% 一个台阶）。
+// 战术仓位 = QQQM + TQQQ + 期权成本，占总资产 %；三者相加 = total。0 档的定投（固定金额）不算在内。
+// 收盘跌到这个台阶才给；反弹回去上限跟着回落，已持有的不强制卖。总仓位上限、Beta 上限照样优先。
+// 依据（12 个月收益中位数相对「任意一天买入」；SPY 1993–2026、QQQ 1999–2026）：
+//   · 跌 5–7.5% 几乎没有超额（SPY +1.0pp、QQQ −2.5pp）→ 回调档 −5% 给 0、−7.5% 试探 5%、−10% 封顶 10%，全 QQQM；
+//   · 跌 10% 以后才稳定超额（+3.9 ~ +14.9pp）；TQQQ 模拟每个桶最坏入场 −96% ~ −98.5% → −12.5% 才开、分步给；
+//   · 完全跳过回调档的方案年化最低、后悔率最高，所以回调档不是 0；
+//   · 台阶 / 线性 / 一进档给满的年化和最大回撤几乎一样，选台阶是因为一眼能核对。
+// 熊市表：200 日线 20 天斜率 < −0.5% 时改用——熊市里回调档 12 个月中位数是负的（−10.9% / −7.1%，各 5 次）。
+const step = (tier, at, total, qqqm, tqqq, options, first, avoid) => Object.freeze({ tier, at, total, qqqm, tqqq, options, first, avoid });
+const NO_LEVER = 'TQQQ、期权';
+const ONLY_QQQ_OPTIONS = 'TQQQ 期权、个股期权';
+export const TQQQ_STEPS = Object.freeze({
+  bull: Object.freeze([
+    step(0, 0, 0, 0, 0, 0, 'QQQM 定投', 'TQQQ、期权、追高'),
+    step(1, 5, 0, 0, 0, 0, '观望', NO_LEVER),
+    step(1, 7.5, 5, 5, 0, 0, 'QQQM', NO_LEVER),
+    step(1, 10, 10, 10, 0, 0, 'QQQM', NO_LEVER),
+    step(2, 10, 10, 10, 0, 0, 'QQQM', NO_LEVER),
+    step(2, 12.5, 20, 11.25, 7.5, 1.25, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(2, 15, 30, 12.5, 15, 2.5, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(3, 15, 30, 12.5, 15, 2.5, '先不加，等 −17.5%', ONLY_QQQ_OPTIONS),
+    step(3, 17.5, 35, 13.75, 17.5, 3.75, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(3, 20, 40, 15, 20, 5, 'QQQ 期权', ONLY_QQQ_OPTIONS),
+    step(4, 20, 40, 15, 20, 5, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(4, 22.5, 45, 15, 25, 5, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(4, 25, 50, 15, 30, 5, 'TQQQ', ONLY_QQQ_OPTIONS),
+  ]),
+  bear: Object.freeze([
+    step(0, 0, 0, 0, 0, 0, 'QQQM 定投', 'TQQQ、期权、追高'),
+    step(1, 5, 0, 0, 0, 0, '观望', NO_LEVER),
+    step(1, 7.5, 0, 0, 0, 0, '观望', NO_LEVER),
+    step(1, 10, 0, 0, 0, 0, '观望', NO_LEVER),
+    step(2, 10, 5, 5, 0, 0, 'QQQM', NO_LEVER),
+    step(2, 12.5, 10, 10, 0, 0, 'QQQM', NO_LEVER),
+    step(2, 15, 15, 15, 0, 0, 'QQQM', NO_LEVER),
+    step(3, 15, 15, 12.5, 2.5, 0, 'TQQQ 小量', '期权'),
+    step(3, 20, 20, 10, 7.5, 2.5, 'QQQ 期权', ONLY_QQQ_OPTIONS),
+    step(4, 20, 20, 10, 7.5, 2.5, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(4, 25, 25, 10, 12.5, 2.5, 'TQQQ', ONLY_QQQ_OPTIONS),
+  ]),
+});
+
+/** 某一档、某个回撤深度用哪个台阶：收盘回撤已经跌到的最深一个；还没到第一个就用第一个。next = 这一档的下一个台阶。 */
+export function tqqqStepFor(tier, drawdownPct, table = 'bull', steps = TQQQ_STEPS) {
+  const depth = Math.abs(finite(drawdownPct) ?? 0);
+  const rows = (steps?.[table] ?? steps?.bull ?? []).filter((row) => row.tier === tier);
+  if (rows.length === 0) return null;
+  let index = 0;
+  rows.forEach((row, i) => { if (row.at <= depth + 1e-9) index = i; });
+  return { ...rows[index], table, next: rows[index + 1] ? { ...rows[index + 1] } : null };
+}
+
 export const TQQQ_GATE_CONFIG = Object.freeze({
   mode: 'ladder',
   tiers: TQQQ_TIERS,
@@ -44,6 +97,8 @@ export const TQQQ_GATE_CONFIG = Object.freeze({
   maWindow: 200,
   slopeLookback: 20,
   slopeFloorPct: -0.5,
+  /** 档内台阶：牛市表 / 熊市表 */
+  steps: TQQQ_STEPS,
   /** 硬顶：TQQQ 正股占总资产的绝对上限 */
   maxWeightPct: 30,
   /** TQQQ 档位数（第 2、3、4 档），给界面显示「第 n/3 批」 */
@@ -194,8 +249,10 @@ export function evaluateTqqqGate({ spy = [], vix = [], live = null, config = TQQ
   const current = today.reading;
   const first = config.firstTqqqTier;
   const tierInfo = config.tiers[today.allowedTier];
-  const allowedWeightPct = tierInfo.tqqqCapPct;
-  const open = today.allowedTier >= first && allowedWeightPct > 0;
+  // 档内台阶：200 日线走下坡用熊市表；TQQQ 上限按台阶给，不再一进档就给满
+  const stepNow = config.steps ? tqqqStepFor(today.allowedTier, current.drawdownPct, current.trendOk ? 'bull' : 'bear', config.steps) : null;
+  const allowedWeightPct = stepNow ? stepNow.tqqq : tierInfo.tqqqCapPct;
+  const open = today.allowedTier >= first && tierInfo.tqqqCapPct > 0;
   const pending = current.tier > today.allowedTier && current.tier >= first;
   const nextBatchInSessions = pending && today.lastUnlockIndex !== null
     ? Math.max(1, config.batchGapSessions - (today.index - today.lastUnlockIndex))
@@ -241,6 +298,9 @@ export function evaluateTqqqGate({ spy = [], vix = [], live = null, config = TQQ
       : null,
     batchesUnlocked: open ? today.allowedTier - first + 1 : 0,
     allowedWeightPct: open ? allowedWeightPct : 0,
+    /** 这一档的 TQQQ 上限（台阶给满时） */
+    tierCapPct: tierInfo.tqqqCapPct,
+    step: stepNow,
     nextBatchInSessions,
     preview,
   };
@@ -276,8 +336,27 @@ export function tqqqHoldings(positions = [], nav = null) {
 export function tqqqGateNote(gate) {
   if (!gate || gate.state === 'unknown') return 'TQQQ 分档：数据不足，按不开处理';
   const head = `TQQQ 分档：第 ${gate.tier} 档（${gate.tierName}）`;
-  if (gate.state === 'open') return `${head} · TQQQ 上限 ${gate.allowedWeightPct.toFixed(0)}%`;
+  if (gate.state === 'open') {
+    if (gate.allowedWeightPct > 0) return `${head} · TQQQ 上限 ${pct(gate.allowedWeightPct)}%`;
+    const next = gate.step?.next;
+    return `${head} · TQQQ 这一步还不开${next && next.tqqq > 0 ? `（SPY 跌到 −${pct(next.at)}% 才开 ${pct(next.tqqq)}%）` : ''}`;
+  }
   return `${head} · QQQM ${gate.qqqm}，不开 TQQQ`;
+}
+
+/** 7.5 → "7.5"，15 → "15" */
+function pct(value) {
+  return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+}
+
+/** 台阶一句话：战术仓位、TQQQ、下一步 */
+function stepText(gate, budget) {
+  const s = gate.step;
+  if (!s) return `TQQQ 最多到总资产 ${pct(gate.allowedWeightPct)}%${budget(gate.allowedWeightPct)}`;
+  const parts = [`这一步（SPY −${pct(s.at)}%）QQQM+TQQQ+期权 ≤ ${pct(s.total)}%`];
+  parts.push(s.tqqq > 0 ? `TQQQ ≤ ${pct(s.tqqq)}%${budget(s.tqqq)}` : 'TQQQ 还不开');
+  if (s.next) parts.push(`跌到 −${pct(s.next.at)}% 再到 ${pct(s.next.total)}%`);
+  return parts.join(' · ');
 }
 
 function money(value) {
@@ -306,7 +385,7 @@ export function tqqqGateEvents({ gate, holdings = null, state = {}, session = 'c
       events.push({
         kind: state.lastTier < firstTqqq ? 'open' : 'batch', level: 'important',
         dedupe_key: `tqqq-gate:tier:${gate.tier}:${gate.asOf}`,
-        text: `🟢 [收盘确认] 进入第 ${gate.tier} 档（${gate.tierName}）· TQQQ 最多到总资产 ${gate.allowedWeightPct.toFixed(0)}%${budget(gate.allowedWeightPct)}`,
+        text: `🟢 [收盘确认] 进入第 ${gate.tier} 档（${gate.tierName}）· ${stepText(gate, budget)}`,
         detail: `${conditionText}\n一档只买一批；下一档至少再隔 ${gate.config.batchGapSessions} 个交易日。\n买之前先看网站：总仓位上限和 Beta 上限优先于分档，任何一个超了都不能买；拿不准是不是熊市就只加 QQQM。不自动下单。`,
       });
     } else if (!up && gate.tier < firstTqqq && state.lastTier >= firstTqqq) {
@@ -318,11 +397,22 @@ export function tqqqGateEvents({ gate, holdings = null, state = {}, session = 'c
     } else if (!up && gate.tier >= firstTqqq) {
       events.push({
         kind: 'tier_down', level: 'important', dedupe_key: `tqqq-gate:down:${gate.tier}:${gate.asOf}`,
-        text: `⬇️ [收盘确认] 降到第 ${gate.tier} 档（${gate.tierName}）· TQQQ 上限回到 ${gate.allowedWeightPct.toFixed(0)}%，超出部分不要再加`,
+        text: `⬇️ [收盘确认] 降到第 ${gate.tier} 档（${gate.tierName}）· TQQQ 上限回到 ${pct(gate.allowedWeightPct)}%，超出部分不要再加`,
         detail: conditionText,
       });
     }
   }
+
+  // 同一档里跌到下一个台阶：额度变大，推一条（不是买入信号，总仓位、Beta 照样优先）
+  const s = gate.step;
+  if (!first && s && gate.tier === state.lastTier && state.lastStepAt !== undefined && s.at > state.lastStepAt && s.total > (state.lastStepTotal ?? 0)) {
+    events.push({
+      kind: 'step', level: 'normal', dedupe_key: `tqqq-gate:step:${gate.tier}:${s.at}:${gate.asOf}`,
+      text: `📶 [收盘确认] 第 ${gate.tier} 档（${gate.tierName}）跌到 −${pct(s.at)}% 这一步：QQQM ${pct(s.qqqm)}% · TQQQ ${pct(s.tqqq)}% · 期权 ${pct(s.options)}%（合计 ≤ ${pct(s.total)}%）`,
+      detail: '总仓位上限和 Beta 上限优先于台阶，任何一个超了都不能买。不自动下单。',
+    });
+  }
+  if (s) { next.lastStepAt = s.at; next.lastStepTotal = s.total; }
 
   // 盘中已经到更高档、还没收盘确认：提醒一次「等收盘」，不是买入信号
   if (session === 'regular' && gate.preview?.wouldOpen && state.nearDay !== day) {
@@ -334,22 +424,25 @@ export function tqqqGateEvents({ gate, holdings = null, state = {}, session = 'c
   }
 
   if (holdings) {
-    const bought = (state.shares !== undefined && holdings.shares > state.shares)
-      || (state.optionContracts !== undefined && holdings.optionContracts > state.optionContracts);
-    if (bought && gate.state !== 'open') {
+    const boughtShares = state.shares !== undefined && holdings.shares > state.shares;
+    // TQQQ 期权任何档都不买（期权只买 QQQ 深实值）
+    const boughtOptions = state.optionContracts !== undefined && holdings.optionContracts > state.optionContracts;
+    if ((boughtShares && !(gate.allowedWeightPct > 0)) || boughtOptions) {
+      const why = boughtShares && !(gate.allowedWeightPct > 0) ? `第 ${gate.tier} 档这一步不开 TQQQ` : 'TQQQ 期权不买（期权只买 QQQ 深实值）';
       events.push({
         kind: 'violation', level: 'important',
         dedupe_key: `tqqq-gate:violation:${day}:${holdings.shares}:${holdings.optionContracts}`,
-        text: `⚠️ 第 ${gate.tier} 档不允许开 TQQQ，但加仓了：正股 ${state.shares ?? 0} → ${holdings.shares} 股，期权 ${state.optionContracts ?? 0} → ${holdings.optionContracts} 张`,
+        text: `⚠️ ${why}，但加仓了：正股 ${state.shares ?? 0} → ${holdings.shares} 股，期权 ${state.optionContracts ?? 0} → ${holdings.optionContracts} 张`,
         detail: `${tqqqGateNote(gate)}\n${conditionText}`,
       });
     }
-    const limit = gate.state === 'open' ? gate.allowedWeightPct : gate.config.maxWeightPct;
+    const stepped = gate.state === 'open' && gate.allowedWeightPct > 0;
+    const limit = stepped ? gate.allowedWeightPct : gate.config.maxWeightPct;
     const over = holdings.weightPct !== null && holdings.weightPct > limit + 0.05;
     if (over && !state.overCap) {
       events.push({
         kind: 'over_cap', level: 'important', dedupe_key: `tqqq-gate:over:${day}`,
-        text: `⚠️ TQQQ 正股占总资产 ${holdings.weightPct.toFixed(1)}%，超过${gate.state === 'open' ? `第 ${gate.tier} 档` : '硬顶'}上限 ${limit.toFixed(0)}%`,
+        text: `⚠️ TQQQ 正股占总资产 ${holdings.weightPct.toFixed(1)}%，超过${stepped ? `第 ${gate.tier} 档这一步` : '硬顶'}上限 ${pct(limit)}%`,
         detail: tqqqGateNote(gate),
       });
     }

@@ -1,6 +1,7 @@
 // TQQQ 分档开仓（网页侧）：档位由服务器算（deploy/tqqq-gate.mjs），这里只取数、展示、覆盖决策标签。
 // 规则：以 SPY 回撤为主、VIX 收盘为确认，分 0～4 档；第 2/3/4 档 TQQQ 总仓位上限 15% / 20% / 30%（硬顶）。
 // 一档一批、两次升档至少隔 5 个交易日；SPY 200 日线走下坡降一档。第 0/1 档不开 TQQQ。
+// 档内台阶（2026-11-24 muse 报告）：每跌 2.5% 一个台阶，QQQM / TQQQ / 期权各给多少见 TQQQ_STEPS。
 import { useEffect, useState } from 'react';
 import type { DecisionAction } from './decisionAction';
 import { pollWhileVisible } from './pollWhileVisible';
@@ -27,6 +28,64 @@ export interface TqqqTier {
   optionsShare?: number;
 }
 
+/** 档内一个台阶：SPY 跌到 at% 时，QQQM / TQQQ / 期权成本各最多占总资产多少（三者相加 = total） */
+export interface TqqqStep {
+  tier: number;
+  at: number;
+  total: number;
+  qqqm: number;
+  tqqq: number;
+  options: number;
+  first: string;
+  avoid: string;
+}
+export type TqqqStepTable = 'bull' | 'bear';
+export interface TqqqSteps { bull: TqqqStep[]; bear: TqqqStep[] }
+
+const step = (tier: number, at: number, total: number, qqqm: number, tqqq: number, options: number, first: string, avoid: string): TqqqStep => ({ tier, at, total, qqqm, tqqq, options, first, avoid });
+const NO_LEVER = 'TQQQ、期权';
+const ONLY_QQQ_OPTIONS = 'TQQQ 期权、个股期权';
+/** 和服务器 deploy/tqqq-gate.mjs 的 TQQQ_STEPS 一样（有测试对齐）；服务器没给时用 */
+export const FALLBACK_TQQQ_STEPS: TqqqSteps = {
+  bull: [
+    step(0, 0, 0, 0, 0, 0, 'QQQM 定投', 'TQQQ、期权、追高'),
+    step(1, 5, 0, 0, 0, 0, '观望', NO_LEVER),
+    step(1, 7.5, 5, 5, 0, 0, 'QQQM', NO_LEVER),
+    step(1, 10, 10, 10, 0, 0, 'QQQM', NO_LEVER),
+    step(2, 10, 10, 10, 0, 0, 'QQQM', NO_LEVER),
+    step(2, 12.5, 20, 11.25, 7.5, 1.25, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(2, 15, 30, 12.5, 15, 2.5, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(3, 15, 30, 12.5, 15, 2.5, '先不加，等 −17.5%', ONLY_QQQ_OPTIONS),
+    step(3, 17.5, 35, 13.75, 17.5, 3.75, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(3, 20, 40, 15, 20, 5, 'QQQ 期权', ONLY_QQQ_OPTIONS),
+    step(4, 20, 40, 15, 20, 5, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(4, 22.5, 45, 15, 25, 5, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(4, 25, 50, 15, 30, 5, 'TQQQ', ONLY_QQQ_OPTIONS),
+  ],
+  bear: [
+    step(0, 0, 0, 0, 0, 0, 'QQQM 定投', 'TQQQ、期权、追高'),
+    step(1, 5, 0, 0, 0, 0, '观望', NO_LEVER),
+    step(1, 7.5, 0, 0, 0, 0, '观望', NO_LEVER),
+    step(1, 10, 0, 0, 0, 0, '观望', NO_LEVER),
+    step(2, 10, 5, 5, 0, 0, 'QQQM', NO_LEVER),
+    step(2, 12.5, 10, 10, 0, 0, 'QQQM', NO_LEVER),
+    step(2, 15, 15, 15, 0, 0, 'QQQM', NO_LEVER),
+    step(3, 15, 15, 12.5, 2.5, 0, 'TQQQ 小量', '期权'),
+    step(3, 20, 20, 10, 7.5, 2.5, 'QQQ 期权', ONLY_QQQ_OPTIONS),
+    step(4, 20, 20, 10, 7.5, 2.5, 'TQQQ', ONLY_QQQ_OPTIONS),
+    step(4, 25, 25, 10, 12.5, 2.5, 'TQQQ', ONLY_QQQ_OPTIONS),
+  ],
+};
+
+/** 某一档的全部台阶，和收盘回撤（正数，例如 7.3）已经跌到的那一个的下标；还没到第一个就用第一个。 */
+export function tqqqStepsFor(steps: TqqqSteps, tier: number, depthPct: number, table: TqqqStepTable): { rows: TqqqStep[]; index: number } | null {
+  const rows = (steps[table] ?? steps.bull).filter((row) => row.tier === tier);
+  if (rows.length === 0) return null;
+  let index = 0;
+  rows.forEach((row, i) => { if (row.at <= Math.abs(depthPct) + 1e-9) index = i; });
+  return { rows, index };
+}
+
 export interface TqqqGate {
   state: 'open' | 'closed' | 'unknown';
   mode?: 'ladder';
@@ -39,6 +98,7 @@ export interface TqqqGate {
     firstTqqqTier?: number;
     slopeFloorPct?: number;
     tiers?: TqqqTier[];
+    steps?: TqqqSteps;
   };
   /** 当前允许的档位（已考虑一档一批的间隔） */
   tier?: number;
@@ -54,6 +114,10 @@ export interface TqqqGate {
   vix?: { close: number };
   batchesUnlocked?: number;
   allowedWeightPct?: number;
+  /** 这一档台阶给满时的 TQQQ 上限 */
+  tierCapPct?: number;
+  /** 现在用的台阶（服务器算；200 日线走下坡时是熊市表） */
+  step?: (TqqqStep & { table: TqqqStepTable; next: TqqqStep | null }) | null;
   nextBatchInSessions?: number | null;
   preview?: { vix: number; spy: number; drawdownPct: number; tier?: number; wouldOpen: boolean } | null;
 }

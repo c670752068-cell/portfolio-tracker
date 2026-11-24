@@ -86,20 +86,28 @@ describe('TQQQ 分档与仓位：2026-11-20 的样子', () => {
   });
 });
 
-describe('仓位、Beta 都有余量时', () => {
+it('2026-11-20：第 2 档、SPY −11.5% → 这一步是 −10%（QQQM 10%，TQQQ、期权 0）', () => {
+  const model = buildLadderModel({ gate, metrics, guard: guard(61.9), beta: beta(1.43), limits: limits(0), tqqqBeta: 3.8 });
+  expect(model.step).toMatchObject({ tier: 2, at: 10, total: 10, qqqm: 10, tqqq: 0, options: 0 });
+  expect(model.stepTable).toBe('bull');
+});
+
+describe('仓位、Beta 都有余量时（第 2 档跌到 −15.5%：这一步 QQQM 12.5% · TQQQ 15% · 期权 2.5%）', () => {
+  const deep = { ...gate, spy: { ...gate.spy!, close: 658.33, drawdownPct: -15.5 } };
   const model = buildLadderModel({
-    gate, metrics, guard: guard(40, 3_000), beta: beta(1.2),
+    gate: deep, metrics, guard: guard(40, 3_000), beta: beta(1.2),
     limits: { ...limits(9_000, 'beta'), lines: [{ kind: 'ladder', label: '分档', room: 9_335.83, text: '' }, { kind: 'total', label: '总仓位', room: 16_000, text: '' }, { kind: 'beta', label: 'Beta', room: 9_000, text: '' }] },
     tqqqBeta: 3.8,
   });
 
-  it('TQQQ 能买「最多 $9,000」，QQQM 能买，期权能用第 2 档一半预算减已用', () => {
+  it('TQQQ 能买「最多 $9,000」；QQQM 已有 12.7%、到了这一步 12.5%；期权 = 2.5% 减已用', () => {
     expect(model.blocked).toBe('');
+    expect(model.step).toMatchObject({ at: 15, total: 30 });
     const [tqqq, qqqm, options] = model.decisions;
     expect(tqqq).toMatchObject({ allowed: true, detail: '最多', amount: 9_000 });
-    expect(qqqm).toMatchObject({ allowed: true, detail: '仓位、Beta 有余' });
+    expect(qqqm).toMatchObject({ allowed: false, detail: '已到这一步 12.5%' });
     expect(options.allowed).toBe(true);
-    expect(options.amount).toBeCloseTo(NAV * 0.05 * 0.5 - 3_000, 4);
+    expect(options.amount).toBeCloseTo(NAV * 0.025 - 3_000, 4);
     expect(model.position!.over).toBe(false);
     expect(model.position!.roomValue).toBeCloseTo(0.1 * NAV, 2);
   });
@@ -110,10 +118,20 @@ describe('仓位、Beta 都有余量时', () => {
     expect(d.tqqqRoom).toBeCloseTo(Math.min(0.2 * NAV - 14_748.75, 0.1 * NAV, betaRoom), 4);
   });
 
-  it('熊市视角：TQQQ、期权都不开', () => {
-    const bear = buildLadderModel({ gate, metrics, guard: guard(40, 3_000), beta: beta(1.2), limits: { ...limits(0, 'bear') }, tqqqBeta: 3.8, bearMode: true });
-    expect(bear.decisions[0]).toMatchObject({ allowed: false, detail: '熊市视角不开' });
-    expect(bear.decisions[2]).toMatchObject({ allowed: false, detail: '熊市视角不买' });
+  it('QQQM 还没到这一步上限：能买，金额 = 12.5% 减已有', () => {
+    const light = { ...metrics, holdingsMetrics: [metrics.holdingsMetrics[0], { holding: { symbol: 'QQQM' }, marketValue: 10_000 }] } as unknown as PortfolioMetrics;
+    const m = buildLadderModel({ gate: deep, metrics: light, guard: guard(40, 3_000), beta: beta(1.2), limits: limits(9_000, 'beta'), tqqqBeta: 3.8 });
+    expect(m.decisions[1]).toMatchObject({ allowed: true, detail: '最多' });
+    expect(m.decisions[1].amount).toBeCloseTo(NAV * 0.125 - 10_000, 4);
+  });
+
+  it('熊市视角：换熊市表——第 2 档 −15% 只给 QQQM 15%，TQQQ、期权这一步不开', () => {
+    const bear = buildLadderModel({ gate: deep, metrics, guard: guard(40, 3_000), beta: beta(1.2), limits: { ...limits(0, 'bear') }, tqqqBeta: 3.8, bearMode: true });
+    expect(bear.stepTable).toBe('bear');
+    expect(bear.step).toMatchObject({ qqqm: 15, tqqq: 0, options: 0 });
+    expect(bear.decisions[0]).toMatchObject({ allowed: false, detail: '这一步不开' });
+    expect(bear.decisions[1]).toMatchObject({ allowed: true, detail: '最多' });
+    expect(bear.decisions[2]).toMatchObject({ allowed: false, detail: '这一步不买' });
   });
 });
 

@@ -75,37 +75,55 @@ describe('TQQQ 分档与仓位（ChatGPT 设计稿）', () => {
     expect(out).toMatch(/data-tier-spy="true">✗ 现在 −11\.5% · 再跌 4\.0%</);
     expect(out).toMatch(/data-tier-vix="true">✗ 现在 35\.89 · 差 0\.11</);
     expect(out).toContain('你现在 9.2%');
-    expect(out).toContain('本档可加 10.8%');
     expect(out).toContain('🚫 到了也不能买 —— 总仓位已超');
   });
 
-  it('每一档写清楚能买 / 不能买：总仓位上限、TQQQ、期权，先买什么、不买什么（不写原因）', () => {
+  it('档内台阶：第 3 档写「−15% · 30%」「−17.5% · 35%」「−20% · 40%」，没到的档看「这一档最多」', () => {
     const out = render();
     expect(out).toContain('data-tier-plan');
-    expect(out).toMatch(/data-plan-total="true">50%</);
-    expect(out).toContain('你现在 61.9%');
+    expect(out.match(/data-plan-step="[\d.]+"/g)).toEqual(['data-plan-step="15"', 'data-plan-step="17.5"', 'data-plan-step="20"']);
+    expect(out).toMatch(/data-plan-step="20" data-active="true"[^>]*>−20% · 40%</);
+    expect(out).toContain('这一档最多（台阶给满）');
+    expect(out).toMatch(/data-plan-total="true">≤ 40%</);
+    expect(out).toMatch(/data-plan-qqqm="true">≤ 15%</);
     expect(out).toMatch(/data-plan-options="true">≤ 5%</);
     expect(out).toContain('只买 QQQ 深实值');
-    expect(out).toMatch(/data-plan-first="true"[\s\S]*?TQQQ → QQQ 期权/);
+    expect(out).toMatch(/data-plan-first="true"[\s\S]*?QQQ 期权/);
     expect(out).toMatch(/data-plan-avoid="true"[\s\S]*?TQQQ 期权、个股期权/);
-    expect(out.match(/✓ 能买/g)).toHaveLength(2);
   });
 
-  it('第 1 档：总仓位不加，TQQQ、期权都写「不能买」，只做 QQQM 定投', () => {
+  it('当前第 2 档、SPY −11.5%：这一步是 −10%，合计 ≤ 10%、只给 QQQM，TQQQ、期权不能买', () => {
+    const now = renderToStaticMarkup(<TqqqLadderPanel model={{ ...model, defaultTier: 2 }} displayCurrency="USD" rates={rates} />).replace(/<!-- -->/g, '');
+    expect(now).toMatch(/data-plan-step="10" data-active="true"[^>]*>−10% · 10%</);
+    expect(now).toContain('这一步 · SPY 跌到 −10%');
+    expect(now).toMatch(/data-plan-total="true">≤ 10%</);
+    expect(now).toMatch(/data-plan-qqqm="true">≤ 10%</);
+    expect(now).toMatch(/data-tier-cap="true">不能买</);
+    expect(now).toMatch(/data-plan-options="true">不能买</);
+  });
+
+  it('第 1 档（回调）：台阶 −5% 0% · −7.5% 5% · −10% 10%，最多 10% 全 QQQM，TQQQ、期权不能买', () => {
     const tier1 = renderToStaticMarkup(<TqqqLadderPanel model={{ ...model, defaultTier: 1 }} displayCurrency="USD" rates={rates} />).replace(/<!-- -->/g, '');
     expect(tier1).toMatch(/data-tier-detail="1"/);
-    expect(tier1).toMatch(/data-plan-total="true">不加</);
+    expect(tier1).toContain('−5% · 0%');
+    expect(tier1).toContain('−7.5% · 5%');
+    expect(tier1).toContain('−10% · 10%');
+    expect(tier1).toMatch(/data-plan-total="true">≤ 10%</);
     expect(tier1).toMatch(/data-tier-cap="true">不能买</);
     expect(tier1).toMatch(/data-plan-options="true">不能买</);
-    expect(tier1).toMatch(/data-plan-first="true"[\s\S]*?QQQM</);
-    expect(tier1).toMatch(/data-plan-avoid="true"[\s\S]*?TQQQ、期权、加仓</);
+    expect(tier1).toMatch(/data-plan-avoid="true"[\s\S]*?TQQQ、期权</);
+    expect(tier1).toContain('回调买了也赚不到多少');
   });
 
-  it('熊市视角：第 2 档起 TQQQ、期权也写不能买，只买 QQQM', () => {
+  it('熊市视角：换熊市表——第 2 档 −10% 只给 QQQM 5%；第 3 档最多 20%（TQQQ 7.5%）', () => {
     const bear = buildLadderModel({ gate, metrics, guard, beta, tqqqBeta: 3.8, bearMode: true, limits: model.ctx.limits });
-    const out = renderToStaticMarkup(<TqqqLadderPanel model={bear} displayCurrency="USD" rates={rates} />).replace(/<!-- -->/g, '');
-    expect(out).toMatch(/data-tier-cap="true">不能买</);
-    expect(out).toMatch(/data-plan-first="true"[\s\S]*?QQQM</);
+    const now = renderToStaticMarkup(<TqqqLadderPanel model={{ ...bear, defaultTier: 2 }} displayCurrency="USD" rates={rates} />).replace(/<!-- -->/g, '');
+    expect(now).toContain('档内台阶（熊市表）');
+    expect(now).toMatch(/data-plan-qqqm="true">≤ 5%</);
+    expect(now).toMatch(/data-tier-cap="true">不能买</);
+    const t3 = renderToStaticMarkup(<TqqqLadderPanel model={bear} displayCurrency="USD" rates={rates} />).replace(/<!-- -->/g, '');
+    expect(t3).toMatch(/data-plan-total="true">≤ 20%</);
+    expect(t3).toMatch(/data-tier-cap="true">≤ 7.5%</);
   });
 
   it('规则都藏在 ⓘ 里（悬停 / 点一下才出来）', () => {
@@ -115,14 +133,14 @@ describe('TQQQ 分档与仓位（ChatGPT 设计稿）', () => {
     expect(out).toContain('判定顺序');
   });
 
-  it('情景亏损：牛市 TQQQ −$2,640、QQQM −$979；熊市 TQQQ −$10,501，写「只加 QQQM」', () => {
+  it('情景亏损：牛市 TQQQ −$2,640、QQQM −$979；熊市 TQQQ −$10,501，写「用熊市表」', () => {
     const bull = render('bull');
     expect(bull).toContain('−$2,640.03');
     expect(bull).toContain('−$979.13');
     expect(bull).toContain('牛熊难辨时，多买 QQQM、不买 TQQQ。');
     const bear = render('bear');
     expect(bear).toContain('−$10,501.11');
-    expect(bear).toContain('只加 QQQM');
+    expect(bear).toContain('熊市：用熊市表，回调档不买，深档仓位减半。');
   });
 
   it('还没读到：显示读取中，按不能买处理', () => {
@@ -174,12 +192,13 @@ describe('第 0 档 = 卖出档：只写拿着的哪些该卖、卖多少', () =
     expect(out).toMatch(/data-sell-verdict="wait"[^>]*>还没到卖出档 · 先不卖</);
   });
 
-  it('回调档：总仓位「不加」，TQQQ、期权不能买，只做 QQQM 定投，一句「买了也赚不到多少」', () => {
+  it('现在在回调档 −7.3%：这一步是 −5%，观望、QQQM 只定投，一句「买了也赚不到多少」', () => {
     const out = html(1, 1);
-    expect(out).toMatch(/data-plan-total="true">不加</);
+    expect(out).toMatch(/data-plan-step="5" data-active="true"/);
+    expect(out).toMatch(/data-plan-total="true">观望</);
+    expect(out).toMatch(/data-plan-qqqm="true">只定投</);
     expect(out).toMatch(/data-tier-cap="true">不能买</);
-    expect(out).toMatch(/data-plan-first="true"[\s\S]*?QQQM 定投/);
-    expect(out).toMatch(/data-plan-avoid="true"[\s\S]*?TQQQ、期权、加仓/);
+    expect(out).toMatch(/data-plan-first="true"[\s\S]*?观望/);
     expect(out).toContain('回调买了也赚不到多少 · 仓位放小，基本不买');
   });
 

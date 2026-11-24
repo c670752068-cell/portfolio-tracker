@@ -5,7 +5,7 @@
 // 另外，用户切到「熊市」视角时，TQQQ 一律不开（只加 QQQM）。
 import type { PortfolioBeta } from './portfolioBeta';
 import type { PositionGuard } from './positionGuard';
-import { tqqqRoom, type TqqqGate } from './tqqqGate';
+import { FALLBACK_TQQQ_STEPS, tqqqRoom, tqqqStepsFor, type TqqqGate } from './tqqqGate';
 import type { PortfolioMetrics } from './types';
 
 export type TqqqLimitKind = 'ladder' | 'total' | 'beta' | 'bear';
@@ -44,8 +44,8 @@ export function tqqqLimits({ gate, metrics, guard, beta, tqqqBeta, bearMode = fa
   lines.push({
     kind: 'ladder', label: '分档', room: ladder.roomValue,
     text: ladder.allowedPct > 0
-      ? `这一档 TQQQ 最多 ${ladder.allowedPct.toFixed(0)}%，现在 ${ladder.heldPct.toFixed(1)}%`
-      : '这一档不开 TQQQ',
+      ? `这一步 TQQQ 最多 ${ladder.allowedPct}%，现在 ${ladder.heldPct.toFixed(1)}%`
+      : '这一步不开 TQQQ',
   });
 
   if (guard && guard.capPct !== null) {
@@ -68,7 +68,17 @@ export function tqqqLimits({ gate, metrics, guard, beta, tqqqBeta, bearMode = fa
     lines.push({ kind: 'beta', label: 'Beta', room: null, text: 'Beta 暂时算不出来' });
   }
 
-  if (bearMode) lines.push({ kind: 'bear', label: '熊市视角', room: 0, text: '按熊市看：TQQQ 不开，只加 QQQM' });
+  // 熊市视角：按熊市台阶表（回调档不买，深档减半，TQQQ 到 −15% 才少量）
+  if (bearMode) {
+    const found = gate?.tier !== undefined && gate.spy
+      ? tqqqStepsFor(gate.config?.steps ?? FALLBACK_TQQQ_STEPS, gate.tier, gate.spy.drawdownPct, 'bear')
+      : null;
+    const pct = found ? found.rows[found.index].tqqq : 0;
+    lines.push({
+      kind: 'bear', label: '熊市表', room: Math.max(0, (pct / 100) * nav - ladder.heldValue),
+      text: pct > 0 ? `熊市表：这一步 TQQQ 最多 ${pct}%` : '熊市表：这一步不开 TQQQ',
+    });
+  }
 
   let room = Infinity;
   let binding: TqqqLimitKind | null = null;

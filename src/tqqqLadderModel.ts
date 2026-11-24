@@ -2,10 +2,9 @@
 // 买入状态（TQQQ / QQQM / 期权）、当前总仓位、市场位置（SPY / VIX 刻度尺、五档）、情景亏损。
 // 只做计算，不画界面；界面在 components/TqqqLadderPanel.tsx。
 import type { PortfolioBeta } from './portfolioBeta';
-import { OPTION_BUDGET_CAPS } from './allocation';
-import { BASE_CAP, MAX_CAP, type PositionGuard } from './positionGuard';
+import type { PositionGuard } from './positionGuard';
 import type { SellWatch } from './sellWatch';
-import { gateIsOpen, type TqqqGate, type TqqqTier } from './tqqqGate';
+import { FALLBACK_TQQQ_STEPS, gateIsOpen, tqqqStepsFor, type TqqqGate, type TqqqStep, type TqqqStepTable, type TqqqSteps, type TqqqTier } from './tqqqGate';
 import type { TqqqLimits } from './tqqqLimits';
 import type { PortfolioMetrics } from './types';
 
@@ -65,47 +64,39 @@ export interface TierDetail {
   blockedBy: string;
   qqqm: string;
   optionsShare: number;
-  /** 这一档能买 / 不能买什么 */
-  plan: TierPlan;
+  /** 这一档能买 / 不能买什么（档内台阶）；没有台阶表时是 null */
+  plan: TierPlan | null;
 }
 
 /**
- * 每一档「能买什么、不能买什么」：只写结论，不写原因（2026-11-23 用户要求）。
- * 总仓位上限沿用 positionGuard：平时 30%；恐慌窗口里 CNN ≤ 20 到 40%、再加 VIX ≥ 25 到 50%。
- * 回调档（第 1 档）用户定：买了也赚不到多少，总仓位不加，只做 QQQM 定投；第 2 档起 VIX ≥ 30，按 50% 写。
+ * 每一档能买什么（2026-11-24 按 muse 报告改成档内台阶）：每跌 2.5% 一个台阶，
+ * QQQM / TQQQ / 期权成本各最多占总资产多少；只写结论，不写原因。
+ * 当前档看「这一步」（收盘已跌到的台阶）；别的档看「这一档最多」（台阶给满）。
  */
 export interface TierPlan {
-  /** 总仓位上限（大字） */
-  total: string;
-  /** 这一档总仓位最多到多少（区间取上端），用来标红「你现在」 */
-  totalMaxPct: number;
-  /** TQQQ 正股占总资产上限 %；0 = 不能买 */
-  tqqqPct: number;
-  /** 期权按成本占总资产上限 %；0 = 不能买（只买 QQQ 深实值 LEAPS） */
-  optionPct: number;
-  /** 先买什么（按顺序） */
-  first: string;
-  /** 不买什么 */
-  avoid: string;
+  /** 这一档的全部台阶 */
+  steps: TqqqStep[];
+  /** 高亮哪一个台阶 */
+  active: number;
+  mode: 'now' | 'max';
+  /** 用来显示的那一行（这一步 / 这一档最多） */
+  row: TqqqStep;
+  table: TqqqStepTable;
   /** 一句提醒（回调档：买了也赚不到多少） */
   note?: string;
 }
 
-export function tierPlan(level: TqqqTier, bearMode = false): TierPlan {
-  const total = level.tier === 0 ? `${BASE_CAP}%` : level.tier === 1 ? '不加' : `${MAX_CAP}%`;
-  const totalMaxPct = level.tier <= 1 ? BASE_CAP : MAX_CAP;
-  const optionPct = Math.round(OPTION_BUDGET_CAPS.total * 100 * (level.optionsShare ?? 0) * 10) / 10;
-  if (level.tier === 0) return { total, totalMaxPct, tqqqPct: 0, optionPct: 0, first: 'QQQM 定投', avoid: 'TQQQ、期权、追高' };
-  if (level.tier === 1) return { total, totalMaxPct, tqqqPct: 0, optionPct: 0, first: 'QQQM 定投', avoid: 'TQQQ、期权、加仓', note: '回调买了也赚不到多少 · 仓位放小，基本不买' };
-  if (level.tqqqCapPct <= 0) return { total, totalMaxPct, tqqqPct: 0, optionPct: 0, first: 'QQQM', avoid: 'TQQQ、期权' };
-  if (bearMode) return { total, totalMaxPct, tqqqPct: 0, optionPct: 0, first: 'QQQM', avoid: 'TQQQ、期权' };
+export function tierPlan(steps: TqqqSteps, tier: number, depthPct: number, table: TqqqStepTable, current: boolean): TierPlan | null {
+  const found = tqqqStepsFor(steps, tier, depthPct, table);
+  if (!found) return null;
+  const active = current ? found.index : found.rows.length - 1;
   return {
-    total,
-    totalMaxPct,
-    tqqqPct: level.tqqqCapPct,
-    optionPct,
-    first: level.tier === 2 ? 'QQQM → TQQQ' : 'TQQQ → QQQ 期权',
-    avoid: 'TQQQ 期权、个股期权',
+    steps: found.rows,
+    active,
+    mode: current ? 'now' : 'max',
+    row: found.rows[active],
+    table,
+    note: tier === 1 ? '回调买了也赚不到多少 · 仓位放小，基本不买' : undefined,
   };
 }
 
@@ -138,8 +129,13 @@ export interface LadderModel {
   notes: string[];
   /** 第 0 档（卖出档）：冲到通道上沿的股票、情绪、要不要考虑减仓 */
   sellWatch: SellWatch | null;
-  /** 熊市视角：TQQQ、期权都不开 */
+  /** 熊市视角：改用熊市台阶表 */
   bearMode: boolean;
+  /** 档内台阶表，和现在用牛市表还是熊市表 */
+  steps: TqqqSteps;
+  stepTable: TqqqStepTable;
+  /** 现在这一步（当前档、收盘已跌到的台阶） */
+  step: TqqqStep | null;
   /** 算各档额度用的中间量 */
   ctx: { positionRoom: number; betaRoom: number; tqqqValue: number; nav: number; limits: TqqqLimits | null; blocked: string };
 }
@@ -187,35 +183,48 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   const positionRoom = guard && capPct !== null ? Math.max(0, ((capPct - guard.positionPct) / 100) * nav) : 0;
   const betaRoom = beta && beta.cap !== null && tqqqBeta && tqqqBeta > 0 ? Math.max(0, ((beta.cap - beta.beta) / tqqqBeta) * nav) : 0;
 
+  // ── 档内台阶：200 日线走下坡（服务器用熊市表）或选了熊市视角，用熊市表 ──
+  const steps = gate?.config?.steps ?? FALLBACK_TQQQ_STEPS;
+  const stepTable: TqqqStepTable = bearMode || gate?.step?.table === 'bear' ? 'bear' : 'bull';
+  const depth = gate?.spy ? Math.abs(gate.spy.drawdownPct) : 0;
+  const found = tier !== null ? tqqqStepsFor(steps, tier, depth, stepTable) : null;
+  const stepNow = found ? found.rows[found.index] : null;
+
   // ── 三个买入状态 ──
   const optionLine = guard?.options.total ?? null;
-  const share = tier !== null ? tiers.find((t) => t.tier === tier)?.optionsShare ?? 0 : 0;
-  const optionRoom = optionLine ? Math.max(0, optionLine.limitValue * share - optionLine.value) : 0;
+  const stepOptionPct = stepNow?.options ?? 0;
+  const optionRoom = optionLine ? Math.max(0, (stepOptionPct / 100) * nav - optionLine.value) : 0;
   const tqqqAllowed = gateIsOpen(gate) && limits !== null && !limits.pending && limits.room > 0;
   const bindingLabel = limits?.lines.find((l) => l.kind === limits.binding)?.label;
   let tqqqDetail: string;
   if (tqqqAllowed) tqqqDetail = '最多';
   else if (blocked) tqqqDetail = blocked;
   else if (limits?.pending) tqqqDetail = '总仓位、Beta 核对中';
-  else if (bearMode) tqqqDetail = '熊市视角不开';
   else if (!gateIsOpen(gate)) tqqqDetail = '分档未开放';
+  else if ((stepNow?.tqqq ?? 0) <= 0) tqqqDetail = '这一步不开';
   else tqqqDetail = bindingLabel ? `${bindingLabel}额度用尽` : '分档额度用尽';
-  const qqqmTierText = tier !== null ? tiers.find((t) => t.tier === tier)?.qqqm ?? '' : '';
   // 总仓位或 Beta 还没算出来（页面刚打开）：先按不能买处理，不能显示「有余」
   const checking = guard === null || capPct === null || beta === null;
-  const qqqmAllowed = !blocked && !checking && tier !== null;
-  const optionsAllowed = !blocked && !checking && !bearMode && share > 0 && !(optionLine?.overLimit ?? false) && optionRoom > 0;
+  // QQQM：这一步给 0 就只做定投；给了就看手里的 QQQM 到没到这一步的上限
+  const stepQqqmPct = stepNow?.qqqm ?? 0;
+  const qqqmRoom = nav > 0 ? Math.max(0, (stepQqqmPct / 100) * nav - heldValue(metrics, 'QQQM')) : 0;
+  const qqqmAllowed = !blocked && !checking && tier !== null && stepQqqmPct > 0 && qqqmRoom > 0;
+  let qqqmDetail: string;
+  if (blocked) qqqmDetail = blocked;
+  else if (checking || tier === null) qqqmDetail = '总仓位、Beta 核对中';
+  else if (stepQqqmPct <= 0) qqqmDetail = '只做定投';
+  else qqqmDetail = qqqmAllowed ? '最多' : `已到这一步 ${stepQqqmPct}%`;
+  const optionsAllowed = !blocked && !checking && stepOptionPct > 0 && !(optionLine?.overLimit ?? false) && optionRoom > 0;
   let optionDetail: string;
   if (optionLine?.overLimit) optionDetail = '期权预算已超';
-  else if (optionsAllowed) optionDetail = '预算余';
+  else if (optionsAllowed) optionDetail = '最多';
   else if (blocked) optionDetail = blocked;
   else if (checking) optionDetail = '总仓位、Beta 核对中';
-  else if (bearMode) optionDetail = '熊市视角不买';
-  else if (share <= 0) optionDetail = '分档未开放';
-  else optionDetail = '本档预算用尽';
+  else if (stepOptionPct <= 0) optionDetail = '这一步不买';
+  else optionDetail = '这一步额度用尽';
   const decisions: Decision[] = [
     { key: 'TQQQ', allowed: tqqqAllowed, detail: tqqqDetail, amount: tqqqAllowed ? limits!.room : null },
-    { key: 'QQQM', allowed: qqqmAllowed, detail: blocked || (checking ? '总仓位、Beta 核对中' : qqqmTierText === '只做定投' ? '只做定投' : '仓位、Beta 有余'), amount: null },
+    { key: 'QQQM', allowed: qqqmAllowed, detail: qqqmDetail, amount: qqqmAllowed ? qqqmRoom : null },
     { key: '期权', allowed: optionsAllowed, detail: optionDetail, amount: optionsAllowed ? optionRoom : null },
   ];
 
@@ -277,6 +286,9 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
     notes,
     sellWatch,
     bearMode,
+    steps,
+    stepTable,
+    step: stepNow,
     ctx: { positionRoom, betaRoom, tqqqValue, nav, limits, blocked },
   };
 }
@@ -309,16 +321,18 @@ export function tierDetail(model: LadderModel, index: number): TierDetail | null
   const vixGap = level.vixCloseMin === null ? '无门槛' : market.vix >= level.vixCloseMin ? '已达到' : `差 ${(level.vixCloseMin - market.vix).toFixed(2)}`;
   const vixTarget = level.vixCloseMin === null ? '' : `≥ ${level.vixCloseMin}`;
 
+  const plan = tierPlan(model.steps, index, market.drawdownPct, model.stepTable, role === 'current');
+  const tierMaxTqqq = plan ? plan.steps[plan.steps.length - 1].tqqq : level.tqqqCapPct;
   let tqqqRoom = 0;
   let tqqqNote: string;
-  if (level.tqqqCapPct <= 0) {
+  if (tierMaxTqqq <= 0) {
     tqqqNote = '本档不开仓';
   } else if (role === 'current' && ctx.limits) {
     tqqqRoom = ctx.limits.pending ? 0 : ctx.limits.room;
     const ladder = ctx.limits.lines.find((l) => l.kind === 'ladder');
     tqqqNote = ctx.blocked ? `分档余 ${money2(ladder?.room ?? 0)} · ${ctx.blocked}` : `分档上限 ${level.tqqqCapPct}%`;
   } else {
-    const tierRoom = Math.max(0, (level.tqqqCapPct / 100) * ctx.nav - ctx.tqqqValue);
+    const tierRoom = Math.max(0, (tierMaxTqqq / 100) * ctx.nav - ctx.tqqqValue);
     tqqqRoom = ctx.blocked ? 0 : Math.min(tierRoom, ctx.positionRoom, ctx.betaRoom || tierRoom);
     tqqqNote = ctx.blocked ? `分档上限 ${level.tqqqCapPct}% · ${ctx.blocked}` : `分档上限 ${level.tqqqCapPct}%`;
   }
@@ -326,7 +340,7 @@ export function tierDetail(model: LadderModel, index: number): TierDetail | null
   const spyRule = level.tier === 0 ? '跌 < 5%' : level.tier === 1 ? '跌 5–10%' : `跌 ≥ ${level.spyDrawdownMinPct}%`;
   const spyMet = level.tier === 0 ? depth < 5 : level.tier === 1 ? depth >= 5 && depth < 10 : depth >= level.spyDrawdownMinPct;
   const heldPct = ctx.nav > 0 ? (ctx.tqqqValue / ctx.nav) * 100 : 0;
-  const tierAddPct = Math.max(0, level.tqqqCapPct - heldPct);
+  const tierAddPct = Math.max(0, tierMaxTqqq - heldPct);
   return {
     index, name: level.name, role, spyGap, spyTarget, vixGap, vixTarget, tqqqRoom, tqqqNote,
     spyRule,
@@ -343,6 +357,6 @@ export function tierDetail(model: LadderModel, index: number): TierDetail | null
     blockedBy: ctx.blocked,
     qqqm: level.qqqm,
     optionsShare: level.optionsShare ?? 0,
-    plan: tierPlan(level, model.bearMode),
+    plan,
   };
 }
