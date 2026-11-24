@@ -54,17 +54,17 @@ describe('分档：只看 SPY 回撤和 VIX 收盘', () => {
     expect(tqqqGateNote(gate)).toBe('TQQQ 分档：第 2 档（恐慌） · TQQQ 上限 15%');
   });
 
-  it('SPY 只跌 7%（QQQ 跌得多那种），VIX 再高也只到第 1 档：只加 QQQM，不开 TQQQ', () => {
+  it('SPY 只跌 7%（QQQ 跌得多那种），VIX 再高也只到第 1 档：QQQM 只做定投，不开 TQQQ', () => {
     const gate = gateFor([at(-4), at(-7)], [35, 45]);
     expect(gate.state).toBe('closed');
     expect(gate.tier).toBe(1);
-    expect(gate.qqqm).toBe('可以加');
+    expect(gate.qqqm).toBe('只做定投');
     expect(gate.allowedWeightPct).toBe(0);
     expect(gate.targetTier).toBe(2);
-    expect(tqqqGateNote(gate)).toBe('TQQQ 分档：第 1 档（回调） · QQQM 可以加，不开 TQQQ');
+    expect(tqqqGateNote(gate)).toBe('TQQQ 分档：第 1 档（回调） · QQQM 只做定投，不开 TQQQ');
   });
 
-  it('平时：第 0 档，QQQM 只做定投', () => {
+  it('卖出档：第 0 档，QQQM 只做定投', () => {
     const gate = gateFor([at(-2)], [18]);
     expect(gate.tier).toBe(0);
     expect(gate.qqqm).toBe('只做定投');

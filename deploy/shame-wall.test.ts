@@ -27,7 +27,7 @@ describe('耻辱柱', () => {
     expect(tqqq.pnlPct).toBeCloseTo((14_748.75 / 23_511.73 - 1) * 100, 6);
     expect(tqqq.buys).toHaveLength(1);
     expect(tqqq.buys[0]).toMatchObject({ date: '2026-10-16', tier: 0, vix: 20 });
-    expect(tqqq.lesson).toBe('第 0 档（平时）就买了杠杆，VIX 20——TQQQ 类第 2 档起才开');
+    expect(tqqq.lesson).toBe('第 0 档（卖出档）就买了杠杆，VIX 20——TQQQ 类第 2 档起才开');
     expect(wall.totalLoss).toBeCloseTo((1_501.62 - 4_027.88) + (14_748.75 - 23_511.73), 4);
   });
 
@@ -38,7 +38,7 @@ describe('耻辱柱', () => {
       tierAt,
     });
     expect(wall.entries[0].label).toBe('NKE 55C 2027-01');
-    expect(wall.entries[0].lesson).toBe('第 0 档（平时）就买期权，VIX 17——期权第 2 档起才买，只买 QQQ 深实值');
+    expect(wall.entries[0].lesson).toBe('第 0 档（卖出档）就买期权，VIX 17——期权第 2 档起才买，只买 QQQ 深实值');
   });
 
   it('已卖出的：先进先出配对；卖价没记录就用卖出当天收盘价', () => {

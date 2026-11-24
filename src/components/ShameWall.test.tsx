@@ -10,12 +10,12 @@ const wall: ShameWallData = {
   entries: [
     {
       key: 'held:NKE 55C', status: 'held', symbol: 'NKE', label: 'NKE 55C 2027-01', assetType: 'option',
-      cost: 662, value: 7, pnl: -655, pnlPct: -98.9, lesson: '第 0 档（平时）就买期权，VIX 17——期权第 2 档起才买，只买 QQQ 深实值',
+      cost: 662, value: 7, pnl: -655, pnlPct: -98.9, lesson: '第 0 档（卖出档）就买期权，VIX 17——期权第 2 档起才买，只买 QQQ 深实值',
       buys: [{ date: '2026-11-04', qty: 3, price: 2.2, tier: 0, vix: 16.6, cnn: 20, qqqDrawdownPct: 3 }],
     },
     {
       key: 'held:TQQQ', status: 'held', symbol: 'TQQQ', label: 'TQQQ', assetType: 'stock',
-      cost: 23_512, value: 14_749, pnl: -8_763, pnlPct: -37.3, lesson: '第 0 档（平时）就买了杠杆，VIX 20——TQQQ 类第 2 档起才开',
+      cost: 23_512, value: 14_749, pnl: -8_763, pnlPct: -37.3, lesson: '第 0 档（卖出档）就买了杠杆，VIX 20——TQQQ 类第 2 档起才开',
       buys: [{ date: '2026-10-16', qty: 100, price: 60, tier: 0, vix: 20, cnn: 18, qqqDrawdownPct: 6 }, { date: '2026-11-20', qty: 10, price: 41, tier: 2, vix: 36, cnn: 10, qqqDrawdownPct: 17 }],
     },
   ],
@@ -34,7 +34,7 @@ describe('耻辱柱页面', () => {
 
   it('每笔买入标出日期、第几档（按档位上色）、VIX', () => {
     const out = renderToStaticMarkup(<ShameWallView wall={wall} displayCurrency="USD" rates={rates} />);
-    expect(out).toContain('10-16 买 · 第0档平时 · VIX 20');
+    expect(out).toContain('10-16 买 · 第0档卖出档 · VIX 20');
     expect(out).toContain('11-20 买 · 第2档恐慌 · VIX 36');
     expect(out).toContain('bg-orange-500/15');
   });

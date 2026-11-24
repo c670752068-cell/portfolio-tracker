@@ -2,13 +2,15 @@
 // 买入状态（TQQQ / QQQM / 期权）、当前总仓位、市场位置（SPY / VIX 刻度尺、五档）、情景亏损。
 // 只做计算，不画界面；界面在 components/TqqqLadderPanel.tsx。
 import type { PortfolioBeta } from './portfolioBeta';
-import type { PositionGuard } from './positionGuard';
+import { OPTION_BUDGET_CAPS } from './allocation';
+import { BASE_CAP, MAX_CAP, type PositionGuard } from './positionGuard';
+import type { SellWatch } from './sellWatch';
 import { gateIsOpen, type TqqqGate, type TqqqTier } from './tqqqGate';
 import type { TqqqLimits } from './tqqqLimits';
 import type { PortfolioMetrics } from './types';
 
-/** 五档颜色：平静 → 紧张 → 恐慌 → 深度恐慌 → 极端。2026-11-22 用户要求更「吓人」：橙、红、暗红都加深 */
-export const TIER_COLORS = ['#9ca3af', '#f59e0b', '#ea580c', '#dc2626', '#7f1d1d'] as const;
+/** 五档颜色：卖出档（青绿，高位该看卖点）→ 紧张 → 恐慌 → 深度恐慌 → 极端。2026-11-22 用户要求更「吓人」：橙、红、暗红都加深 */
+export const TIER_COLORS = ['#0d9488', '#f59e0b', '#ea580c', '#dc2626', '#7f1d1d'] as const;
 
 /** SPY 回撤 / VIX 各自对应的严重程度（0–4），用来给数字上色 */
 export function spyLevel(drawdownPct: number): number {
@@ -19,8 +21,8 @@ export function vixLevel(vix: number): number {
 }
 
 export const FALLBACK_TIERS: TqqqTier[] = [
-  { tier: 0, name: '平时', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投', optionsShare: 0 },
-  { tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '可以加', optionsShare: 0 },
+  { tier: 0, name: '卖出档', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投', optionsShare: 0 },
+  { tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投', optionsShare: 0 },
   { tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15, qqqm: '可以加', optionsShare: 0.5 },
   { tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加', optionsShare: 1 },
   { tier: 4, name: '极端', spyDrawdownMinPct: 20, vixCloseMin: 45, tqqqCapPct: 30, qqqm: '可以加', optionsShare: 1 },
@@ -63,6 +65,48 @@ export interface TierDetail {
   blockedBy: string;
   qqqm: string;
   optionsShare: number;
+  /** 这一档能买 / 不能买什么 */
+  plan: TierPlan;
+}
+
+/**
+ * 每一档「能买什么、不能买什么」：只写结论，不写原因（2026-11-23 用户要求）。
+ * 总仓位上限沿用 positionGuard：平时 30%；恐慌窗口里 CNN ≤ 20 到 40%、再加 VIX ≥ 25 到 50%。
+ * 回调档（第 1 档）用户定：买了也赚不到多少，总仓位不加，只做 QQQM 定投；第 2 档起 VIX ≥ 30，按 50% 写。
+ */
+export interface TierPlan {
+  /** 总仓位上限（大字） */
+  total: string;
+  /** 这一档总仓位最多到多少（区间取上端），用来标红「你现在」 */
+  totalMaxPct: number;
+  /** TQQQ 正股占总资产上限 %；0 = 不能买 */
+  tqqqPct: number;
+  /** 期权按成本占总资产上限 %；0 = 不能买（只买 QQQ 深实值 LEAPS） */
+  optionPct: number;
+  /** 先买什么（按顺序） */
+  first: string;
+  /** 不买什么 */
+  avoid: string;
+  /** 一句提醒（回调档：买了也赚不到多少） */
+  note?: string;
+}
+
+export function tierPlan(level: TqqqTier, bearMode = false): TierPlan {
+  const total = level.tier === 0 ? `${BASE_CAP}%` : level.tier === 1 ? '不加' : `${MAX_CAP}%`;
+  const totalMaxPct = level.tier <= 1 ? BASE_CAP : MAX_CAP;
+  const optionPct = Math.round(OPTION_BUDGET_CAPS.total * 100 * (level.optionsShare ?? 0) * 10) / 10;
+  if (level.tier === 0) return { total, totalMaxPct, tqqqPct: 0, optionPct: 0, first: 'QQQM 定投', avoid: 'TQQQ、期权、追高' };
+  if (level.tier === 1) return { total, totalMaxPct, tqqqPct: 0, optionPct: 0, first: 'QQQM 定投', avoid: 'TQQQ、期权、加仓', note: '回调买了也赚不到多少 · 仓位放小，基本不买' };
+  if (level.tqqqCapPct <= 0) return { total, totalMaxPct, tqqqPct: 0, optionPct: 0, first: 'QQQM', avoid: 'TQQQ、期权' };
+  if (bearMode) return { total, totalMaxPct, tqqqPct: 0, optionPct: 0, first: 'QQQM', avoid: 'TQQQ、期权' };
+  return {
+    total,
+    totalMaxPct,
+    tqqqPct: level.tqqqCapPct,
+    optionPct,
+    first: level.tier === 2 ? 'QQQM → TQQQ' : 'TQQQ → QQQ 期权',
+    avoid: 'TQQQ 期权、个股期权',
+  };
 }
 
 export interface RulerTick { at: number; label: string; price?: string }
@@ -92,6 +136,10 @@ export interface LadderModel {
   defaultTier: number;
   /** 收盘已到更高档、在等间隔 / 盘中已到更高档：一句话提醒 */
   notes: string[];
+  /** 第 0 档（卖出档）：冲到通道上沿的股票、情绪、要不要考虑减仓 */
+  sellWatch: SellWatch | null;
+  /** 熊市视角：TQQQ、期权都不开 */
+  bearMode: boolean;
   /** 算各档额度用的中间量 */
   ctx: { positionRoom: number; betaRoom: number; tqqqValue: number; nav: number; limits: TqqqLimits | null; blocked: string };
 }
@@ -113,7 +161,7 @@ function tqqqOptionValue(metrics: PortfolioMetrics | null): number {
     .reduce((sum, m) => sum + Math.abs(m.marketValue), 0) ?? 0;
 }
 
-export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta, bearMode = false }: {
+export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta, bearMode = false, sellWatch = null }: {
   gate: TqqqGate | null;
   metrics: PortfolioMetrics | null;
   guard: PositionGuard | null;
@@ -121,6 +169,7 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   limits: TqqqLimits | null;
   tqqqBeta: number | null;
   bearMode?: boolean;
+  sellWatch?: SellWatch | null;
 }): LadderModel {
   const tiers = gate?.config?.tiers ?? FALLBACK_TIERS;
   const tier = gate && gate.state !== 'unknown' && gate.tier !== undefined ? gate.tier : null;
@@ -223,8 +272,11 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
     } : null,
     beta: beta ? { value: beta.beta, cap: beta.cap, atCap: betaAtCap } : null,
     market,
-    defaultTier: tier === null ? 2 : Math.min(tier + 1, tiers[tiers.length - 1].tier),
+    // 在卖出档就默认看卖出档；其他档默认看下一档
+    defaultTier: tier === null ? 2 : tier === 0 ? 0 : Math.min(tier + 1, tiers[tiers.length - 1].tier),
     notes,
+    sellWatch,
+    bearMode,
     ctx: { positionRoom, betaRoom, tqqqValue, nav, limits, blocked },
   };
 }
@@ -291,5 +343,6 @@ export function tierDetail(model: LadderModel, index: number): TierDetail | null
     blockedBy: ctx.blocked,
     qqqm: level.qqqm,
     optionsShare: level.optionsShare ?? 0,
+    plan: tierPlan(level, model.bearMode),
   };
 }

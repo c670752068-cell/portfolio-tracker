@@ -8,8 +8,8 @@
 // VIX 反映下跌的速度，不代表跌幅深度（2022 跌 −25% VIX 才 36，2025-04 跌 −19% VIX 到 52）。
 //
 // 五档（全部按完整收盘判定；SPY 回撤 = 离 52 周收盘高点）：
-//   0 平时     SPY 跌 < 5%                     QQQM 只做定投   TQQQ 不新开
-//   1 回调     SPY 跌 5–10%                    QQQM 可以加     TQQQ 不新开
+//   0 卖出档   SPY 跌 < 5%                     QQQM 只做定投   TQQQ 不新开
+//   1 回调     SPY 跌 5–10%                    QQQM 只做定投   TQQQ 不新开（买了也赚不到多少，基本不买）
 //   2 恐慌     SPY 跌 ≥ 10% 且 VIX ≥ 30        QQQM 可以加     TQQQ 总仓位 ≤ 15%
 //   3 深度恐慌 SPY 跌 ≥ 15% 且 VIX ≥ 36        QQQM 可以加     TQQQ 总仓位 ≤ 20%
 //   4 极端     SPY 跌 ≥ 20% 且 VIX ≥ 45        QQQM 可以加     TQQQ 总仓位 ≤ 30%（硬顶）
@@ -28,8 +28,8 @@
 // 已经持有的 TQQQ 不强制卖；档位下降后只是不能再加。
 
 export const TQQQ_TIERS = Object.freeze([
-  Object.freeze({ tier: 0, name: '平时', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投', optionsShare: 0 }),
-  Object.freeze({ tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '可以加', optionsShare: 0 }),
+  Object.freeze({ tier: 0, name: '卖出档', spyDrawdownMinPct: 0, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投', optionsShare: 0 }),
+  Object.freeze({ tier: 1, name: '回调', spyDrawdownMinPct: 5, vixCloseMin: null, tqqqCapPct: 0, qqqm: '只做定投', optionsShare: 0 }),
   Object.freeze({ tier: 2, name: '恐慌', spyDrawdownMinPct: 10, vixCloseMin: 30, tqqqCapPct: 15, qqqm: '可以加', optionsShare: 0.5 }),
   Object.freeze({ tier: 3, name: '深度恐慌', spyDrawdownMinPct: 15, vixCloseMin: 36, tqqqCapPct: 20, qqqm: '可以加', optionsShare: 1 }),
   Object.freeze({ tier: 4, name: '极端', spyDrawdownMinPct: 20, vixCloseMin: 45, tqqqCapPct: 30, qqqm: '可以加', optionsShare: 1 }),

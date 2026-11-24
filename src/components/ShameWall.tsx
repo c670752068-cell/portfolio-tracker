@@ -4,7 +4,7 @@ import { SEVERITY_STYLE, type Severity } from '../marketSeverity';
 import { useShameWall, type ShameWallData } from '../shameWall';
 import type { DisplayCurrency, ExchangeRates } from '../types';
 
-const TIER_NAMES = ['平时', '回调', '恐慌', '深度', '极端'];
+const TIER_NAMES = ['卖出档', '回调', '恐慌', '深度', '极端'];
 
 export function ShameWallView({ wall, loading = false, error = '', displayCurrency, rates }: {
   wall: ShameWallData | null;

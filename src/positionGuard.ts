@@ -6,9 +6,9 @@ import type { PanicDrop } from './panicDrop';
 import type { PortfolioMetrics, QuantAnalysisSnapshot } from './types';
 
 // 仓位上限：没有恐慌性下跌不能超过 30%；CNN 20 以内才能超过 30%；VIX 25 以上才能到 50%，最大就是 50%。
-const BASE_CAP = 30;
-const MID_CAP = 40;
-const MAX_CAP = 50;
+export const BASE_CAP = 30;
+export const MID_CAP = 40;
+export const MAX_CAP = 50;
 export const CNN_UNLOCK = 20;
 export const VIX_UNLOCK = 25;
 const TQQQ_MIN_SPY_DEPTH = 5;

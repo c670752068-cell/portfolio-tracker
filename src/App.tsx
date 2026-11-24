@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TqqqLadderPanel } from './components/TqqqLadderPanel';
 import { buildLadderModel } from './tqqqLadderModel';
+import { buildSellWatch, useChannelAlerts } from './sellWatch';
+import { heldTechnicalSymbols, technicalSymbolName } from './technicalSymbols';
+import { cnnScoreFrom } from './marketStatusBar';
 import { useTqqqGate } from './tqqqGate';
 import { computePortfolioBeta, useBetaStats } from './portfolioBeta';
 import { loadRegimeChoice, saveRegimeChoice, type Regime } from './regimeScenarios';
@@ -491,11 +494,18 @@ export default function App() {
     gate: tqqqGate, metrics, guard: capGuard, beta: portfolioBeta,
     tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear',
   }), [tqqqGate, metrics, capGuard, portfolioBeta, betaStats, regime]);
+  // 第 0 档 = 卖出档：冲到通道上沿的股票 + 情绪（CNN、VIX）→ 要不要考虑减仓
+  const channelAlerts = useChannelAlerts();
+  const sellWatch = useMemo(() => buildSellWatch({
+    alerts: channelAlerts, metrics, held: heldTechnicalSymbols(portfolio.holdings),
+    nameOf: (symbol) => technicalSymbolName(symbol, portfolio.holdings, quantAnalysis?.growth_watchlist?.names),
+    cnn: cnnScoreFrom(quantAnalysis).score, vix: tqqqGate?.vix?.close ?? null,
+  }), [channelAlerts, metrics, portfolio.holdings, quantAnalysis, tqqqGate]);
   // 「TQQQ 分档与仓位」模块（按 ChatGPT 设计稿）：买入状态、总仓位、市场位置、情景亏损
   const ladderModel = useMemo(() => buildLadderModel({
     gate: tqqqGate, metrics, guard: capGuard, beta: portfolioBeta, limits: tqqqLimitState,
-    tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear',
-  }), [tqqqGate, metrics, capGuard, portfolioBeta, tqqqLimitState, betaStats, regime]);
+    tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear', sellWatch,
+  }), [tqqqGate, metrics, capGuard, portfolioBeta, tqqqLimitState, betaStats, regime, sellWatch]);
   const tqqqLimitText = useMemo(
     () => tqqqLimitNote(tqqqLimitState, (value) => formatDisplayMoney(value, settings.displayCurrency, rates)),
     [tqqqLimitState, settings.displayCurrency, rates],

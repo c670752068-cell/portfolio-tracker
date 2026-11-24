@@ -10,7 +10,7 @@ import { isDustTrade } from './decision-log.mjs';
 
 export const SHAME_MIN_LOSS_PCT = 10;
 const LEVERAGED = new Set(['TQQQ', 'SOXL', 'TSLL', 'NVDL', 'FNGU', 'FAS', 'UDOW', 'NAIL', 'UPRO', 'SPXL', 'TECL', 'SQQQ', 'QLD', 'SSO']);
-const TIER_NAMES = ['平时', '回调', '恐慌', '深度恐慌', '极端'];
+const TIER_NAMES = ['卖出档', '回调', '恐慌', '深度恐慌', '极端'];
 
 function finite(value) {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;

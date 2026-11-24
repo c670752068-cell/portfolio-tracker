@@ -3,7 +3,8 @@
 import { useState, type ReactNode } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
 import { regimeScenario, type Regime } from '../regimeScenarios';
-import { TIER_COLORS, spyLevel, tierDetail, vixLevel, type LadderModel, type RulerTick } from '../tqqqLadderModel';
+import { TIER_COLORS, spyLevel, tierDetail, vixLevel, type LadderModel, type RulerTick, type TierPlan } from '../tqqqLadderModel';
+import type { SellWatch } from '../sellWatch';
 import type { DisplayCurrency, ExchangeRates } from '../types';
 
 const VIX_MOOD = ['平静', '紧张', '恐慌', '深度恐慌', '极端'] as const;
@@ -12,7 +13,7 @@ const card = 'rounded-2xl border border-neutral/40 bg-surface-raised p-3.5 shado
 
 /** 市场位置卡片按当前档位染色：档位越深越红，第 4 档外圈一阵阵闪（2026-11-22 用户：要有恐慌感） */
 const MARKET_CARD_TONE = [
-  'border-neutral/40 bg-surface-raised',
+  'border-2 border-teal-600/80 bg-teal-600/[0.06]',
   'border-2 border-amber-400/80 bg-amber-500/[0.06]',
   'border-2 border-orange-500 bg-orange-500/[0.09] shadow-[0_0_0_4px_rgba(234,88,12,0.12)]',
   'border-2 border-red-600 bg-red-600/[0.10] shadow-[0_0_0_5px_rgba(220,38,38,0.16)]',
@@ -289,7 +290,9 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             })}
           </div>
 
-          {shown && <TierDetailBox d={shown} money={money} />}
+          {shown && (shown.index === 0
+            ? <SellZoneBox watch={model.sellWatch} current={model.tier === 0} money={money} />
+            : <TierDetailBox d={shown} money={money} position={model.position} />)}
           {model.notes.map((note) => <p key={note} className="mt-1.5 text-[11px] font-semibold text-trim">⏳ {note}</p>)}
         </div>
       )}
@@ -338,23 +341,65 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
   );
 }
 
-/** 档位明细：三条规则用大字写清楚（SPY 跌多少、VIX 多少、TQQQ 仓位上限多少），下面一行写本档实际能买多少。 */
-function TierDetailBox({ d, money }: { d: NonNullable<ReturnType<typeof tierDetail>>; money: (value: number) => string }) {
+type Detail = NonNullable<ReturnType<typeof tierDetail>>;
+type Position = LadderModel['position'];
+
+/**
+ * 这一档能买什么：总仓位上限、TQQQ、期权各一格，✓ 能买 / ✗ 不能买；下面一行「先买 · 不买」。
+ * 只写结论，不写原因（2026-11-23 用户要求）。
+ */
+function PlanStrip({ plan, position, tqqqHeldPct, tqqqAddPct }: { plan: TierPlan; position: Position; tqqqHeldPct: number; tqqqAddPct: number }) {
+  const pill = (ok: boolean) => (
+    <span className={`ml-1 rounded px-1 py-px text-[9px] font-extrabold text-white md:text-[10px] ${ok ? 'bg-gain' : 'bg-loss'}`}>{ok ? '✓ 能买' : '✗ 不能买'}</span>
+  );
+  const totalOver = position !== null && position.pct > plan.totalMaxPct + 1e-9;
+  return (
+    <div className="border-t border-neutral/40" data-tier-plan>
+      <div className="grid grid-cols-3 divide-x divide-neutral/40 px-1 py-2.5 tabular-nums">
+        <div className="px-2">
+          <span className="block text-[10px] font-semibold text-ink-muted md:text-[11px]">{plan.total === '不加' ? '总仓位' : '总仓位上限'}</span>
+          <b className={`block text-lg font-extrabold tracking-tight md:text-2xl ${plan.total === '不加' ? 'text-loss' : 'text-ink-primary'}`} data-plan-total>{plan.total}</b>
+          {position && <small className={`block text-[10px] font-bold md:text-[11px] ${totalOver ? 'text-loss' : 'text-ink-muted'}`}>你现在 {position.pct.toFixed(1)}%</small>}
+        </div>
+        <div className="px-2">
+          <span className="flex items-center text-[10px] font-semibold text-ink-muted md:text-[11px]">TQQQ{pill(plan.tqqqPct > 0)}</span>
+          <b className={`block text-lg font-extrabold tracking-tight md:text-2xl ${plan.tqqqPct > 0 ? 'text-gain' : 'text-loss'}`} data-tier-cap>{plan.tqqqPct > 0 ? `≤ ${plan.tqqqPct}%` : '不能买'}</b>
+          <small className="block text-[10px] text-ink-muted md:text-[11px]">你现在 {tqqqHeldPct.toFixed(1)}%</small>
+          {plan.tqqqPct > 0 && <small className="block text-[10px] font-bold text-ink-secondary md:text-[11px]">{tqqqAddPct > 0 ? `本档可加 ${tqqqAddPct.toFixed(1)}%` : '已到本档上限'}</small>}
+        </div>
+        <div className="px-2">
+          <span className="flex items-center text-[10px] font-semibold text-ink-muted md:text-[11px]">期权{pill(plan.optionPct > 0)}</span>
+          <b className={`block text-lg font-extrabold tracking-tight md:text-2xl ${plan.optionPct > 0 ? 'text-gain' : 'text-loss'}`} data-plan-options>{plan.optionPct > 0 ? `≤ ${plan.optionPct}%` : '不能买'}</b>
+          {position && <small className="block text-[10px] text-ink-muted md:text-[11px]">你现在 {position.optionCostPct.toFixed(1)}%</small>}
+          {plan.optionPct > 0 && <small className="block text-[10px] font-bold text-ink-secondary md:text-[11px]">只买 QQQ 深实值</small>}
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-1.5 px-3 pb-2.5 text-xs md:text-sm">
+        <p className="rounded-lg bg-gain/10 px-2 py-1.5" data-plan-first><span className="mr-1.5 text-[10px] font-bold text-gain md:text-[11px]">先买</span><b className="font-extrabold text-ink-primary">{plan.first}</b></p>
+        <p className="rounded-lg bg-loss/10 px-2 py-1.5" data-plan-avoid><span className="mr-1.5 text-[10px] font-bold text-loss md:text-[11px]">不买</span><b className="font-extrabold text-ink-primary">{plan.avoid}</b></p>
+      </div>
+      {plan.note && <p className="px-3 pb-2.5 text-xs font-extrabold text-amber-600 dark:text-amber-400" data-plan-note>⚠ {plan.note}</p>}
+    </div>
+  );
+}
+
+/** 档位明细：上面两条条件（SPY 跌多少、VIX 多少），下面这一档能买 / 不能买什么，最后一行写现在实际能不能买。 */
+function TierDetailBox({ d, money, position }: { d: Detail; money: (value: number) => string; position: Position }) {
   const color = TIER_COLORS[Math.max(0, Math.min(4, d.index))];
   const tick = (met: boolean | null) => (met === null ? '' : met ? '✓ ' : '✗ ');
   const tone = (met: boolean | null) => (met === null ? 'text-ink-muted' : met ? 'text-gain' : 'text-loss');
   const reached = d.spyMet && d.vixMet !== false;
-  let verdict: { text: string; cls: string };
-  if (d.capPct <= 0) {
-    verdict = { text: `这一档不开 TQQQ · QQQM ${d.qqqm}`, cls: 'bg-neutral/25 text-ink-primary' };
-  } else if (d.role === 'current' && d.tqqqRoom > 0) {
-    verdict = { text: `本档实际能买 TQQQ ${money(d.tqqqRoom)}（只买这一批）`, cls: 'bg-gain text-white' };
-  } else if (d.blockedBy) {
-    verdict = { text: `🚫 ${d.role === 'current' ? '本档实际能买 $0' : '到了也不能买'} —— ${d.blockedBy}（总仓位、Beta 优先于分档）`, cls: 'bg-loss text-white' };
+  let verdict: { text: string; cls: string } | null;
+  if (d.blockedBy) {
+    verdict = { text: `🚫 ${d.role === 'current' ? '现在' : '到了也'}不能买 —— ${d.blockedBy}`, cls: 'bg-loss text-white' };
+  } else if (d.plan.tqqqPct <= 0) {
+    verdict = null;
   } else if (d.role === 'current') {
-    verdict = { text: `本档实际能买 $0 —— ${d.tqqqNote}`, cls: 'bg-loss text-white' };
+    verdict = d.tqqqRoom > 0
+      ? { text: `本档实际能买 TQQQ ${money(d.tqqqRoom)}（只买这一批）`, cls: 'bg-gain text-white' }
+      : { text: `本档实际能买 TQQQ $0 —— ${d.tqqqNote}`, cls: 'bg-loss text-white' };
   } else {
-    verdict = { text: `到了以后最多再加 ${d.tierAddPct.toFixed(1)}%（约 ${money(d.tierAddValue)}）`, cls: 'bg-amber-500 text-white' };
+    verdict = { text: `到了以后 TQQQ 最多再加 ${d.tierAddPct.toFixed(1)}%（约 ${money(d.tierAddValue)}）`, cls: 'bg-amber-500 text-white' };
   }
   return (
     <div data-tier-detail={d.index} className="mt-2 overflow-hidden rounded-xl border-2 bg-surface-raised" style={{ borderColor: color }}>
@@ -364,7 +409,7 @@ function TierDetailBox({ d, money }: { d: NonNullable<ReturnType<typeof tierDeta
           {d.role === 'current' ? '现在就在这一档' : d.role === 'next' ? (reached ? '条件已到，等收盘 / 间隔' : '下一档 · 还没到') : reached ? '条件已满足' : '还没到'}
         </small>
       </div>
-      <div className="grid grid-cols-3 divide-x divide-neutral/40 px-1 py-2.5 tabular-nums md:py-3">
+      <div className="grid grid-cols-2 divide-x divide-neutral/40 px-1 py-2.5 tabular-nums md:py-3">
         <div className="px-2">
           <span className="block text-[10px] font-semibold text-ink-muted md:text-[11px]">SPY 回撤</span>
           <b className="block text-lg font-extrabold tracking-tight text-ink-primary md:text-2xl" data-tier-spy-rule>{d.spyRule}</b>
@@ -377,16 +422,68 @@ function TierDetailBox({ d, money }: { d: NonNullable<ReturnType<typeof tierDeta
           <small className="block text-[10px] text-ink-muted md:text-[11px]">{d.vixMet === null ? '这一档不看 VIX' : '按收盘判定'}</small>
           <small className={`block text-[10px] font-bold md:text-[11px] ${tone(d.vixMet)}`} data-tier-vix>{tick(d.vixMet)}{d.vixNow}{d.vixMet === false ? ` · ${d.vixGap}` : ''}</small>
         </div>
-        <div className="px-2">
-          <span className="block text-[10px] font-semibold text-ink-muted md:text-[11px]">TQQQ 仓位上限</span>
-          <b className="block text-lg font-extrabold tracking-tight md:text-2xl" style={{ color: d.capPct > 0 ? color : undefined }} data-tier-cap>{d.capPct > 0 ? `${d.capPct}%` : '不开'}</b>
-          <small className="block text-[10px] text-ink-muted md:text-[11px]">你现在 {d.heldPct.toFixed(1)}%</small>
-          <small className="block text-[10px] font-bold text-ink-secondary md:text-[11px]">
-            {d.capPct > 0 ? (d.tierAddPct > 0 ? `本档可加 ${d.tierAddPct.toFixed(1)}%` : '已到本档上限') : `期权${d.optionsShare > 0 ? '能买' : '不买'}`}
-          </small>
-        </div>
       </div>
-      <p className={`px-3 py-2 text-xs font-extrabold md:text-sm ${verdict.cls}`} data-tier-room={Math.round(d.tqqqRoom)}>{verdict.text}</p>
+      <PlanStrip plan={d.plan} position={position} tqqqHeldPct={d.heldPct} tqqqAddPct={d.tierAddPct} />
+      {verdict && <p className={`px-3 py-2 text-xs font-extrabold md:text-sm ${verdict.cls}`} data-tier-room={Math.round(d.tqqqRoom)}>{verdict.text}</p>}
+    </div>
+  );
+}
+
+const fmtShares = (n: number) => (Number.isInteger(n) ? n.toLocaleString('en-US') : n.toFixed(2));
+
+/**
+ * 第 0 档 · 卖出档：这一档本来就不买，只写手里拿着的哪些该卖、卖多少（2026-11-23 用户要求）。
+ * Z ≥ +1.5 卖完，Z ≥ +1 卖一半，+0.75 起算「快到了」。SPY、VIX、TQQQ 仓位都不写。
+ */
+function SellZoneBox({ watch, current, money }: { watch: SellWatch | null; current: boolean; money: (value: number) => string }) {
+  const color = TIER_COLORS[0];
+  const selling = watch?.items.filter((i) => i.action !== 'watch') ?? [];
+  const near = watch?.items.filter((i) => i.action === 'watch') ?? [];
+  const mood = watch?.sentiment;
+  const moodCls = !mood ? '' : mood.level === 'hot' ? 'text-red-600 dark:text-red-400' : mood.level === 'warm' ? 'text-orange-600 dark:text-orange-400' : mood.level === 'fear' ? 'text-red-800 dark:text-red-300' : 'text-ink-primary';
+  let verdict: { tone: string; text: string; cls: string } | null = null;
+  if (watch && !current) verdict = { tone: 'wait', text: '还没到卖出档 · 先不卖', cls: 'bg-neutral/25 text-ink-primary' };
+  else if (watch && selling.length > 0) verdict = { tone: 'sell', text: `要卖 ${selling.length} 只 · 合计约 ${money(watch.sellValue)}`, cls: 'bg-red-600 text-white' };
+  else if (watch) verdict = { tone: 'calm', text: '拿着的都没到 Z +1 · 不用卖', cls: 'bg-teal-600 text-white' };
+  return (
+    <div data-tier-detail={0} data-sell-zone className="mt-2 overflow-hidden rounded-xl border-2 bg-surface-raised" style={{ borderColor: color }}>
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-white" style={{ background: color }}>
+        <strong className="text-sm font-extrabold">第 0 档 · 卖出档</strong>
+        <small className="text-[11px] font-bold text-white/90">{current ? '现在就在这一档' : '还没到'}</small>
+      </div>
+      <p className="border-b border-neutral/40 px-3 py-1.5 text-[11px] text-ink-muted" data-sell-rule>
+        Z ≥ 1.5 <b className="text-red-600">卖完</b> · Z ≥ 1 <b className="text-amber-600 dark:text-amber-400">卖一半</b>
+        {mood && <> · 情绪 <b className={moodCls} data-sell-mood>{mood.label}</b>{mood.cnn !== null ? `（CNN ${mood.cnn.toFixed(0)}）` : ''}</>}
+      </p>
+      {!watch ? (
+        <p className="px-3 py-3 text-xs text-ink-muted">通道数据读取中…</p>
+      ) : (
+        <>
+          {selling.length > 0 && (
+            <ul className={`divide-y divide-neutral/40 ${current ? '' : 'opacity-60'}`} data-sell-list>
+              {selling.map((item) => (
+                <li key={item.symbol} data-sell-item={item.symbol} className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 px-3 py-2 tabular-nums">
+                  <span data-sell-action={item.action} className={`rounded-md px-2 py-0.5 text-xs font-extrabold text-white ${item.action === 'all' ? 'bg-red-600' : 'bg-amber-500'}`}>
+                    {item.action === 'all' ? '卖完' : '卖一半'}
+                  </span>
+                  <b className="text-sm font-extrabold text-ink-primary">{item.symbol}</b>
+                  <span className="text-[11px] text-ink-muted">{item.name !== item.symbol ? `${item.name} · ` : ''}Z +{item.z.toFixed(2)}</span>
+                  <span className="ml-auto text-sm font-extrabold text-ink-primary" data-sell-amount>
+                    {item.shares === null ? '持仓读取中' : `${fmtShares(item.sellShares)} 股 ≈ ${money(item.sellValue)}`}
+                  </span>
+                  {item.pnlPct !== null && <small className={`text-[11px] font-bold ${item.pnlPct >= 0 ? 'text-gain' : 'text-loss'}`}>{item.pnlPct >= 0 ? '+' : ''}{item.pnlPct.toFixed(0)}%</small>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {near.length > 0 && (
+            <p className="px-3 py-2 text-[11px] text-ink-muted" data-sell-near>
+              快到 Z +1：{near.map((i) => `${i.symbol} +${i.z.toFixed(2)}`).join('、')}
+            </p>
+          )}
+        </>
+      )}
+      {verdict && <p className={`px-3 py-2 text-xs font-extrabold md:text-sm ${verdict.cls}`} data-sell-verdict={verdict.tone}>{verdict.text}</p>}
     </div>
   );
 }
