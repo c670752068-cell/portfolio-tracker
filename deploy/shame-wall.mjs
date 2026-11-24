@@ -63,7 +63,8 @@ export function shameLesson({ symbol, assetType, buys }) {
 export function buildShameWall({ positions = [], trades = [], closeAt = () => null, tierAt = () => null, minLossPct = SHAME_MIN_LOSS_PCT } = {}) {
   // 零碎成交不算；但卖价没记录（price 为 0）的卖出不是零碎，isDustTrade 会把它误判掉，单独放行
   const unknownPrice = (t) => !(finite(t.price) > 0) && Math.abs(finite(t.qty) ?? 0) >= 1;
-  const live = (Array.isArray(trades) ? trades : []).filter((t) => t && t.status !== 'void' && !t.draft && (unknownPrice(t) || !isDustTrade(t)));
+  // 已作废的（读空恢复重复记的买入、零碎持仓）不算
+  const live = (Array.isArray(trades) ? trades : []).filter((t) => t && t.status !== 'void' && t.voided !== true && !t.draft && (unknownPrice(t) || !isDustTrade(t)));
   const entries = [];
 
   // ── 还拿着的：按券商成本 ──

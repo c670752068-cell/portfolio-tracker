@@ -60,6 +60,10 @@ export interface DecisionTrade {
   trade_date_basis?: string | null;
   trade_time_original?: string | null;
   synced_at?: string | null;
+  /** 记错的成交（读空恢复重复记的买入、零碎持仓）只标作废，不删除 */
+  voided?: boolean;
+  voided_reason?: string | null;
+  voided_at?: string | null;
 }
 
 export interface DecisionCashFlow { id: string; date: string; amount: number; note: string; created_at: string }

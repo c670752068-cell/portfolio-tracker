@@ -101,3 +101,22 @@ describe('日志页', () => {
     expect(html).toContain('手动补录过去的交易');
   });
 });
+
+describe('已作废的成交', () => {
+  it('不混在交易记录里、不算待补充，收在「已作废」里写明原因', () => {
+    const html = render(log({
+      trades: [
+        trade(),
+        trade({ id: 'trade-phantom', trade_time: '2026-11-23T21:30:00Z', voided: true, voided_reason: '读空恢复重复记账' }),
+      ],
+    }));
+
+    expect(html).toContain('有 1 笔交易待补充决策理由');
+    expect(html).toContain('1 笔</span>');
+    expect(html.match(/data-trade-row=/g)).toHaveLength(1);
+    expect(html).toContain('已作废 1 笔');
+    expect(html).toContain('data-voided-trade="trade-phantom"');
+    expect(html).toContain('已作废 · 读空恢复重复记账');
+  });
+});
+

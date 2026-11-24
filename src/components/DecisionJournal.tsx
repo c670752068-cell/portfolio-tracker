@@ -46,6 +46,9 @@ export function DecisionLogSection({
   onAddTrade?: (draft: { trade_time: string; symbol: string; side: 'BUY' | 'SELL'; qty: number; price?: number }) => void;
 }) {
   const stats = useMemo(() => buildDecisionStats(log?.trades ?? []), [log]);
+  // 已作废的（读空恢复重复记的买入、零碎持仓）不混在交易记录里，收在最下面可以展开回看
+  const trades = useMemo(() => (log?.trades ?? []).filter((trade) => trade.voided !== true), [log]);
+  const voidedTrades = useMemo(() => (log?.trades ?? []).filter((trade) => trade.voided === true), [log]);
 
   return (
     <div className="space-y-3 md:space-y-5">
@@ -88,13 +91,13 @@ export function DecisionLogSection({
       <div className="rounded-2xl border border-neutral/40 bg-surface-raised p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold sm:text-base">交易记录</h3>
-          <span className="text-[10px] text-ink-muted">{log?.trades.length ?? 0} 笔</span>
+          <span className="text-[10px] text-ink-muted">{trades.length} 笔</span>
         </div>
-        {(log?.trades.length ?? 0) === 0 ? (
+        {trades.length === 0 ? (
           <p className="mt-3 text-xs text-ink-muted">还没有抓到成交。下一次本机同步后会自动出现，也可以在下面手动补录。</p>
         ) : (
           <ul className="mt-3 space-y-2">
-            {[...(log?.trades ?? [])].reverse().map((trade) => (
+            {[...trades].reverse().map((trade) => (
               <TradeRow
                 key={trade.id}
                 trade={trade}
@@ -104,6 +107,22 @@ export function DecisionLogSection({
               />
             ))}
           </ul>
+        )}
+        {voidedTrades.length > 0 && (
+          <details className="mt-3 text-[10px] text-ink-muted">
+            <summary className="cursor-pointer">已作废 {voidedTrades.length} 笔（记错的，不计入统计）</summary>
+            <ul className="mt-2 space-y-1 tabular-nums">
+              {[...voidedTrades].reverse().map((trade) => (
+                <li key={trade.id} data-voided-trade={trade.id}>
+                  <span className="line-through">
+                    {trade.symbol} · {trade.side === 'BUY' ? '买入' : '卖出'} {trade.qty ?? '数量待补'}
+                    {trade.price === null ? '' : ` @ ${formatDisplayMoney(trade.price, displayCurrency, rates)}`}
+                  </span>
+                  {` · ${dateText(trade.trade_time)} · 已作废${trade.voided_reason ? ` · ${trade.voided_reason}` : ''}`}
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
         <ManualTradeEditor onAdd={onAddTrade} />
       </div>

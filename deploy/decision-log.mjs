@@ -42,6 +42,7 @@ export function emptyDecisionLog() {
     trades: [],
     nav_series: [],
     cash_flows: [],
+    positions_seen: [],
   };
 }
 
@@ -55,7 +56,85 @@ export function normalizeDecisionLog(value) {
     trades: rows(store.trades).filter((item) => typeof record(item).id === 'string'),
     nav_series: rows(store.nav_series).filter((item) => typeof record(item).date === 'string'),
     cash_flows: rows(store.cash_flows).filter((item) => typeof record(item).id === 'string'),
+    positions_seen: rows(store.positions_seen).map(seenPosition).filter(Boolean),
   };
+}
+
+// 券商读空再恢复（2026-11-24 用户发现 IBKR TSLA「买入 17 @ 380.293984」记了 6 次）：
+// 读空那一刻差分出整仓卖出，恢复时又差分出「从 0 买到 N」。卖出那批还在最近 50 条里时，
+// readEmptyBatchIndexes 能把两头一起抵消；卖出那批滚出窗口（或根本没出现）以后，恢复的买入
+// 就被当成了新成交。所以这里另记一份「见过的持仓」（数量 + 券商均价，只增不删，读空不会抹掉它）：
+// 从 0 买到 N、N 和成本价都和见过的某个持仓一模一样，就是持仓恢复，不是新买入。
+// 真清仓以后再以分毫不差的均价买回同样数量，现实里不会发生。
+export const POSITIONS_SEEN_LIMIT = 500;
+export const RESTORED_COST_TOLERANCE = 1e-5;
+
+const normSymbol = (value) => String(value || '').trim().toUpperCase().replace(/^US\./, '');
+
+function seenPosition(value) {
+  const item = record(value);
+  const broker = String(item.broker || '').toUpperCase();
+  const symbol = normSymbol(item.symbol);
+  const quantity = numeric(item.quantity);
+  const averageCost = numeric(item.average_cost);
+  if (!broker || !symbol || quantity === null || quantity <= 0 || averageCost === null || averageCost <= 0) return null;
+  return {
+    broker,
+    symbol,
+    asset_type: typeof item.asset_type === 'string' ? item.asset_type : null,
+    quantity,
+    average_cost: averageCost,
+    seen_at: typeof item.seen_at === 'string' ? item.seen_at : null,
+  };
+}
+
+const seenKey = (entry) => [entry.broker, entry.asset_type, entry.symbol, entry.quantity, entry.average_cost].join('|');
+
+/** 把这次快照里的持仓（数量 + 均价）记进「见过的持仓」。没变的不重写，所以平时不会每次抓取都改版本号。 */
+export function rememberPositions(previous, snapshot, now = new Date()) {
+  const list = rows(previous);
+  const known = new Set(list.map(seenKey));
+  const fresh = [];
+  for (const raw of rows(record(record(snapshot).position_ledger).positions)) {
+    const entry = seenPosition({ ...record(raw), seen_at: now.toISOString() });
+    if (!entry || known.has(seenKey(entry))) continue;
+    known.add(seenKey(entry));
+    fresh.push(entry);
+  }
+  return fresh.length === 0 ? previous : [...list, ...fresh].slice(-POSITIONS_SEEN_LIMIT);
+}
+
+/** 从 0 买到 N，而 N 和成本价跟见过的某个持仓完全一样：读空后的持仓恢复。 */
+export function isRestoredPosition(event, positionsSeen) {
+  const item = record(event);
+  if (String(item.side || '').toUpperCase() !== 'BUY' || numeric(item.prior_quantity) !== 0) return false;
+  const quantity = numeric(item.quantity);
+  const price = numeric(item.price);
+  if (quantity === null || price === null) return false;
+  const broker = String(item.broker || '').toUpperCase();
+  const symbol = normSymbol(item.symbol);
+  const assetType = typeof item.asset_type === 'string' ? item.asset_type : null;
+  return rows(positionsSeen).some((entry) => (
+    entry.broker === broker
+    && entry.symbol === symbol
+    && entry.asset_type === assetType
+    && Math.abs(entry.quantity - quantity) < 1e-9
+    && Math.abs(entry.average_cost - price) <= RESTORED_COST_TOLERANCE
+  ));
+}
+
+/** 按 id 把记错的成交标「已作废」并写明原因，一行都不删。已作废的不再动。 */
+export function voidTrades(store, ids, { reason, now = new Date() } = {}) {
+  const current = normalizeDecisionLog(store);
+  const targets = new Set(rows(ids).map(String));
+  let changed = false;
+  const trades = current.trades.map((trade) => {
+    if (trade.voided === true || !targets.has(trade.id)) return trade;
+    changed = true;
+    return { ...trade, voided: true, voided_reason: String(reason || ''), voided_at: now.toISOString() };
+  });
+  if (!changed) return store;
+  return { ...current, trades, revision: current.revision + 1, updated_at: now.toISOString() };
 }
 
 // 券商清仓后留下的零碎股（NVDA 0.005 股 / $1.08）不是一笔交易：不写决策日志，
@@ -314,6 +393,8 @@ export function captureTrades(store, snapshot, { now = new Date(), channelReview
   const allEvents = rows(record(record(snapshot).position_ledger).recent_events);
   const events = keepArtifacts ? allEvents : withoutSnapshotArtifacts(allEvents);
   const known = new Set(current.trades.map((trade) => trade.key));
+  // 恢复判断只看这次快照之前见过的持仓：这次快照里的持仓就是恢复后的样子，拿它比会把真开新仓也吞掉。
+  const positionsSeen = rememberPositions(current.positions_seen, snapshot, now);
   const added = [];
   for (const event of events) {
     const item = record(event);
@@ -322,6 +403,8 @@ export function captureTrades(store, snapshot, { now = new Date(), channelReview
     const quantity = numeric(item.quantity);
     const recordedAt = typeof item.recorded_at === 'string' ? item.recorded_at : null;
     if (!symbol || !['BUY', 'SELL'].includes(side) || quantity === null || quantity === 0 || !recordedAt) continue;
+    // 读空后整仓原样恢复（数量、均价都和读空前一样）不是新买入
+    if (!keepArtifacts && isRestoredPosition(item, current.positions_seen)) continue;
     // 零碎持仓的残留不是交易：不入账，也就不会再写一条持仓变化提醒。
     if (!keepDust && isDustTrade({ ...item, qty: quantity })) continue;
     // 用户清过一次日志之后，起算点之前的旧成交不再抓回来。
@@ -362,11 +445,14 @@ export function captureTrades(store, snapshot, { now = new Date(), channelReview
       vs_hold_pct: null,
     });
   }
-  if (added.length === 0) return current;
+  if (added.length === 0) {
+    if (positionsSeen === current.positions_seen) return current;
+    return { ...current, positions_seen: positionsSeen, revision: current.revision + 1, updated_at: now.toISOString() };
+  }
   const trades = [...current.trades, ...added]
     .sort((left, right) => String(left.trade_time).localeCompare(String(right.trade_time)))
     .slice(-TRADE_LIMIT);
-  return { ...current, trades, revision: current.revision + 1, updated_at: now.toISOString() };
+  return { ...current, trades, positions_seen: positionsSeen, revision: current.revision + 1, updated_at: now.toISOString() };
 }
 
 /**

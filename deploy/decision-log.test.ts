@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  DUST_MARKET_VALUE_USD, DUST_MINIMUM_SHARES, addManualTrade, applyCashFlow, applyTradeNote, captureNav,
-  captureTrades, clearTrades, createDecisionLogRoute, dropStoredSnapshotArtifacts, emptyDecisionLog,
-  isDustTrade, readDecisionLog, removeCashFlow, repairTradeDates, sameSiteWrite, tradeKey, voidDustTrades,
-  writeDecisionLog,
+  DUST_MARKET_VALUE_USD, DUST_MINIMUM_SHARES, POSITIONS_SEEN_LIMIT, addManualTrade, applyCashFlow, applyTradeNote,
+  captureNav, captureTrades, clearTrades, createDecisionLogRoute, dropStoredSnapshotArtifacts, emptyDecisionLog,
+  isDustTrade, isRestoredPosition, readDecisionLog, rememberPositions, removeCashFlow, repairTradeDates,
+  sameSiteWrite, tradeKey, voidDustTrades, voidTrades, writeDecisionLog,
 } from './decision-log.mjs';
 
 const roots: string[] = [];
@@ -773,5 +773,122 @@ describe('读空以后真卖掉的那一只（2026-11-23 PDD 期权）', () => {
     expect(sellTime).toBe(buyTime);
     const cleaned = dropStoredSnapshotArtifacts(second, new Date('2026-11-24T09:00:00Z'));
     expect(cleaned.trades.map((t) => t.side)).toEqual(['BUY', 'SELL']);
+  });
+});
+
+describe('读空恢复后的整仓买回不算新成交（2026-11-24 TSLA「买入 17 @ 380.293984」记了 6 次）', () => {
+  // 线上实测：卖出那批已经滚出最近 50 条，只剩恢复时「从 0 买到 17」的那一条。
+  const tsla = { broker: 'IBKR', identity: 'IBKR|stock|TSLA', symbol: 'TSLA', asset_type: 'stock', quantity: 17, average_cost: 380.293984 };
+  const restore = {
+    broker: 'IBKR', symbol: 'TSLA', asset_type: 'stock', side: 'BUY', prior_quantity: 0, current_quantity: 17, quantity: 17,
+    price: 380.293984, price_source: 'broker_cost_delta', estimated: false, recorded_at: '2026-11-22T21:56:03.279783-05:00',
+  };
+  const snap = (events: unknown[], positions: unknown[]) => ({ position_ledger: { recent_events: events, positions } });
+  const at = (iso: string) => ({ now: new Date(iso) });
+
+  it('数量和均价都和读空前一样：不入账；读空前的持仓记在 positions_seen 里', () => {
+    const before = captureTrades(emptyDecisionLog(), snap([], [tsla]), at('2026-11-22T20:00:00Z'));
+    expect(before.trades).toEqual([]);
+    expect(before.positions_seen).toEqual([
+      { broker: 'IBKR', symbol: 'TSLA', asset_type: 'stock', quantity: 17, average_cost: 380.293984, seen_at: '2026-11-22T20:00:00.000Z' },
+    ]);
+
+    const after = captureTrades(before, snap([restore], [tsla]), at('2026-11-23T08:00:00Z'));
+    expect(after.trades).toEqual([]);
+    // 持仓没变：不改版本号（网关按版本号决定要不要重写文件）
+    expect(after.revision).toBe(before.revision);
+  });
+
+  it('同一次恢复每次抓取都不入账，之后仓位变了也不会被翻出来', () => {
+    let store = captureTrades(emptyDecisionLog(), snap([], [tsla]), at('2026-11-22T20:00:00Z'));
+    store = captureTrades(store, snap([restore], [tsla]), at('2026-11-23T08:00:00Z'));
+    const add = {
+      broker: 'IBKR', symbol: 'TSLA', asset_type: 'stock', side: 'BUY', prior_quantity: 17, current_quantity: 20, quantity: 3,
+      price: 390, price_source: 'broker_cost_delta', estimated: false, recorded_at: '2026-11-24T10:00:00.000-05:00',
+    };
+    store = captureTrades(store, snap([restore, add], [{ ...tsla, quantity: 20, average_cost: 381.75 }]), at('2026-11-24T16:00:00Z'));
+    store = captureTrades(store, snap([restore, add], [{ ...tsla, quantity: 20, average_cost: 381.75 }]), at('2026-11-24T17:00:00Z'));
+
+    expect(store.trades.map((t) => [t.symbol, t.side, t.qty, t.price])).toEqual([['TSLA', 'BUY', 3, 390]]);
+  });
+
+  it('真开新仓（从没见过这个持仓）照常入账，抓第二次也不重复', () => {
+    const fresh = { ...restore, symbol: 'AAPL', price: 230.5, quantity: 10, current_quantity: 10 };
+    const aapl = { broker: 'IBKR', symbol: 'AAPL', asset_type: 'stock', quantity: 10, average_cost: 230.5 };
+    const seen = captureTrades(emptyDecisionLog(), snap([], [tsla]), at('2026-11-22T20:00:00Z'));
+    const first = captureTrades(seen, snap([fresh], [tsla, aapl]), at('2026-11-23T08:00:00Z'));
+    const second = captureTrades(first, snap([fresh], [tsla, aapl]), at('2026-11-23T09:00:00Z'));
+
+    expect(second.trades.map((t) => [t.symbol, t.side, t.qty, t.price])).toEqual([['AAPL', 'BUY', 10, 230.5]]);
+  });
+
+  it('恢复时数量或均价对不上（读空期间仓位真变了）：照旧入账，不吞掉', () => {
+    const seen = captureTrades(emptyDecisionLog(), snap([], [tsla]), at('2026-11-22T20:00:00Z'));
+    const fewer = { ...restore, quantity: 15, current_quantity: 15, price: 377.838122 };
+    const repriced = { ...restore, price: 371.2, recorded_at: '2026-11-25T01:00:00.000-05:00' };
+    const store = captureTrades(seen, snap([fewer, repriced], []), at('2026-11-25T08:00:00Z'));
+
+    expect(store.trades.map((t) => [t.qty, t.price])).toEqual([[15, 377.838122], [17, 371.2]]);
+  });
+
+  it('只管「从 0 买到 N」：在原有仓位上加仓的买入不受影响', () => {
+    const topUp = { ...restore, prior_quantity: 17, current_quantity: 34 };
+    expect(isRestoredPosition(topUp, [{ ...tsla, symbol: 'TSLA' }])).toBe(false);
+    expect(isRestoredPosition(restore, [{ ...tsla, symbol: 'TSLA' }])).toBe(true);
+    expect(isRestoredPosition({ ...restore, side: 'SELL' }, [{ ...tsla, symbol: 'TSLA' }])).toBe(false);
+    expect(isRestoredPosition({ ...restore, asset_type: 'option' }, [{ ...tsla, symbol: 'TSLA' }])).toBe(false);
+    expect(isRestoredPosition({ ...restore, price: 380.294 }, [{ ...tsla, symbol: 'TSLA' }])).toBe(false);
+  });
+
+  it('期权同一个标的两张合约：各自按数量 + 均价认（NKE 3 @ 2.208116、2 @ 7.804173）', () => {
+    const nke = [
+      { broker: 'IBKR', identity: 'IBKR|option|US.NKE270115C55000', symbol: 'NKE', asset_type: 'option', quantity: 3, average_cost: 2.208116 },
+      { broker: 'IBKR', identity: 'IBKR|option|US.NKE280121C45000', symbol: 'NKE', asset_type: 'option', quantity: 2, average_cost: 7.804173 },
+    ];
+    const back = (quantity: number, price: number) => ({
+      ...restore, symbol: 'NKE', asset_type: 'option', quantity, current_quantity: quantity, price, recorded_at: '2026-11-03T01:28:44.641665-05:00',
+    });
+    const seen = captureTrades(emptyDecisionLog(), snap([], nke), at('2026-11-02T20:00:00Z'));
+    const store = captureTrades(seen, snap([back(3, 2.208116), back(2, 7.804173)], nke), at('2026-11-03T08:00:00Z'));
+
+    expect(store.trades).toEqual([]);
+  });
+
+  it('读空那次快照里没有持仓：见过的持仓不会被抹掉；存盘读盘不丢', async () => {
+    const seen = captureTrades(emptyDecisionLog(), snap([], [tsla]), at('2026-11-22T20:00:00Z'));
+    const empty = captureTrades(seen, snap([], []), at('2026-11-23T00:00:00Z'));
+    expect(empty.revision).toBe(seen.revision);
+    expect(empty.positions_seen).toEqual(seen.positions_seen);
+
+    const dir = await root();
+    await writeDecisionLog(dir, empty);
+    const loaded = await readDecisionLog(dir);
+    expect(loaded.positions_seen).toEqual(seen.positions_seen);
+    expect(captureTrades(loaded, snap([restore], [tsla]), at('2026-11-23T08:00:00Z')).trades).toEqual([]);
+  });
+
+  it('见过的持仓只记新出现的数量 + 均价组合，最多留 POSITIONS_SEEN_LIMIT 条', () => {
+    const many = Array.from({ length: POSITIONS_SEEN_LIMIT + 5 }, (_unused, index) => (
+      { broker: 'IBKR', symbol: 'TSLA', asset_type: 'stock', quantity: index + 1, average_cost: 100 }
+    ));
+    const list = rememberPositions([], snap([], many), new Date('2026-11-23T00:00:00Z'));
+    expect(list).toHaveLength(POSITIONS_SEEN_LIMIT);
+    expect(list[0].quantity).toBe(6);
+    expect(rememberPositions(list, snap([], many.slice(-3)), new Date('2026-11-24T00:00:00Z'))).toBe(list);
+    // 没有均价（零碎股 NVDA 0.005 之类）不记
+    expect(rememberPositions([], snap([], [{ broker: 'FUTU', symbol: 'NVDA', quantity: 0.005, average_cost: null }]))).toEqual([]);
+  });
+
+  it('按 id 把记错的成交标已作废，写明原因，一行都不删；跑第二遍不动', () => {
+    const stored = captureTrades(emptyDecisionLog(), snap([restore], []), { ...at('2026-11-23T08:00:00Z'), keepArtifacts: true });
+    expect(stored.trades).toHaveLength(1);
+    const id = stored.trades[0].id;
+
+    const voided = voidTrades(stored, [id], { reason: '读空恢复重复记账', now: new Date('2026-11-24T00:00:00Z') });
+    expect(voided.trades).toHaveLength(1);
+    expect(voided.trades[0]).toMatchObject({ id, voided: true, voided_reason: '读空恢复重复记账', voided_at: '2026-11-24T00:00:00.000Z' });
+    expect(voided.revision).toBe(stored.revision + 1);
+    expect(voidTrades(voided, [id], { reason: '再来一次' })).toBe(voided);
+    expect(voidTrades(stored, ['trade-unknown'], { reason: 'x' })).toBe(stored);
   });
 });

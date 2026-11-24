@@ -73,6 +73,8 @@ export function buildDecisionStats(trades: readonly DecisionTrade[]) {
   const buckets = new Map<string, Bucket>();
   let pendingNotes = 0;
   for (const trade of trades) {
+    // 已作废的不是真交易：不算待补充，也不进命中率
+    if (trade.voided === true) continue;
     if (trade.status === 'pending_note') pendingNotes += 1;
     const bucket = bucketFor(trade);
     if (!bucket) continue;

@@ -134,3 +134,21 @@ describe('确认卖出 = 确认亏损：已卖的置顶，按亏损金额从大�
     expect(small.entries).toEqual([]);
   });
 });
+
+describe('耻辱柱不算已作废的成交', () => {
+  it('读空恢复重复记的 TSLA「买入 17」作废以后，买入记录里只剩真的那几笔', () => {
+    const phantom = (date: string) => trade({
+      symbol: 'TSLA', side: 'BUY', qty: 17, price: 380.293984, trade_time: `${date}T21:30:00Z`,
+      voided: true, voided_reason: '读空恢复重复记账',
+    });
+    const wall = buildShameWall({
+      positions: [{ symbol: 'TSLA', asset_type: 'stock', qty: 17, cost_basis: 6_465, market_value: 5_000 }],
+      trades: [
+        phantom('2026-10-30'), phantom('2026-11-02'), phantom('2026-11-09'),
+        trade({ symbol: 'TSLA', side: 'BUY', qty: 3, price: 300, trade_time: '2026-11-20T21:30:00Z' }),
+      ],
+      tierAt,
+    });
+    expect(wall.entries[0].buys.map((b: { date: string; qty: number }) => [b.date, b.qty])).toEqual([['2026-11-20', 3]]);
+  });
+});
