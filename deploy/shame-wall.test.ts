@@ -77,3 +77,60 @@ describe('耻辱柱', () => {
       .toBe('第 2 档（恐慌）买入，VIX 36');
   });
 });
+
+describe('确认卖出 = 确认亏损：已卖的置顶，按亏损金额从大到小（2026-11-24）', () => {
+  const wall = buildShameWall({
+    positions: [
+      // 还拿着、亏得比例最大（−70%），但还没卖，排在已卖的下面
+      { symbol: 'NKE', asset_type: 'option', qty: 2, cost_basis: 1_560, market_value: 470, strike: 45, expiry: '2028-01-21', option_type: 'call' },
+      { symbol: 'SOXL', asset_type: 'etf', qty: 45, cost_basis: 4_000, market_value: 1_900 },
+    ],
+    trades: [
+      // AVL：卖了亏 $600（−30%）
+      trade({ symbol: 'AVL', side: 'BUY', qty: 100, price: 20, trade_time: '2026-10-20T20:00:00Z' }),
+      trade({ symbol: 'AVL', side: 'SELL', qty: 100, price: 14, trade_time: '2026-11-18T20:00:00Z' }),
+      // GDX：卖了亏 $1,200（−20%），金额更大，排在 AVL 前面
+      trade({ symbol: 'GDX', side: 'BUY', qty: 100, price: 60, trade_time: '2026-10-20T20:00:00Z' }),
+      trade({ symbol: 'GDX', side: 'SELL', qty: 100, price: 48, trade_time: '2026-11-19T20:00:00Z' }),
+      // TSLL 期权：1 张 = 100 股，买 3.00 卖 0.50 → 亏 $250
+      trade({ symbol: 'TSLL', side: 'BUY', asset_type: 'option', qty: 1, price: 3, trade_time: '2026-10-21T20:00:00Z' }),
+      trade({ symbol: 'TSLL', side: 'SELL', asset_type: 'option', qty: 1, price: 0.5, trade_time: '2026-11-20T20:00:00Z' }),
+      // PDD 期权：卖价没记录 → 卖价待补
+      trade({ symbol: 'PDD', side: 'BUY', asset_type: 'option', qty: 1, price: 2.865082, trade_time: '2026-10-30T20:30:00Z' }),
+      trade({ symbol: 'PDD', side: 'SELL', asset_type: 'option', qty: 1, price: null, trade_time: '2026-11-23T21:30:00Z' }),
+    ],
+    tierAt,
+  });
+
+  it('顺序：已卖（GDX −$1,200 → AVL −$600 → TSLL 期权 −$250）→ 卖价待补的 PDD 期权 → 还拿着的', () => {
+    expect(wall.entries.map((e: { label: string; status: string }) => `${e.status}:${e.label}`)).toEqual([
+      'sold:GDX', 'sold:AVL', 'sold:TSLL 期权', 'sold:PDD 期权', 'held:NKE 45C 2028-01', 'held:SOXL',
+    ]);
+  });
+
+  it('期权一张按 100 股算；PDD 卖价没记录：成本 $286.51、亏多少待补', () => {
+    const tsll = wall.entries.find((e: { label: string }) => e.label === 'TSLL 期权');
+    expect(tsll).toMatchObject({ cost: 300, value: 50, pnl: -250, assetType: 'option', soldAt: '2026-11-20' });
+    const pdd = wall.entries.find((e: { label: string }) => e.label === 'PDD 期权');
+    expect(pdd).toMatchObject({ pricePending: true, pnl: null, pnlPct: null, value: null, soldAt: '2026-11-23' });
+    expect(pdd.cost).toBeCloseTo(286.5082, 4);
+  });
+
+  it('合计分开算：已卖确认亏损 −$2,050（待补的不算进去），还拿着浮亏', () => {
+    expect(wall.soldCount).toBe(4);
+    expect(wall.soldLoss).toBeCloseTo(-2_050, 6);
+    expect(wall.heldLoss).toBeCloseTo((470 - 1_560) + (1_900 - 4_000), 6);
+    expect(wall.totalLoss).toBeCloseTo(wall.soldLoss + wall.heldLoss, 6);
+  });
+
+  it('卖了但亏不到 10% 的不挂', () => {
+    const small = buildShameWall({
+      trades: [
+        trade({ symbol: 'MCD', side: 'BUY', qty: 10, price: 100, trade_time: '2026-10-20T20:00:00Z' }),
+        trade({ symbol: 'MCD', side: 'SELL', qty: 10, price: 95, trade_time: '2026-11-18T20:00:00Z' }),
+      ],
+      tierAt,
+    });
+    expect(small.entries).toEqual([]);
+  });
+});

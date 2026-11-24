@@ -39,6 +39,24 @@ describe('耻辱柱页面', () => {
     expect(out).toContain('bg-orange-500/15');
   });
 
+  it('已卖的置顶（确认亏损），卖价待补的写「卖价待补」和成本；还拿着的在下面', () => {
+    const mixed: ShameWallData = {
+      ...wall, count: 4, soldCount: 2, soldLoss: -1_200, heldLoss: -9_418, totalLoss: -10_618,
+      entries: [
+        { key: 'sold:GDX|stock', status: 'sold', symbol: 'GDX', label: 'GDX', assetType: 'stock', cost: 6_000, value: 4_800, pnl: -1_200, pnlPct: -20, soldAt: '2026-11-19', buys: [], lesson: null },
+        { key: 'sold:PDD|option', status: 'sold', symbol: 'PDD', label: 'PDD 期权', assetType: 'option', cost: 286.51, value: null, pnl: null, pnlPct: null, pricePending: true, soldAt: '2026-11-23', buys: [], lesson: null },
+        ...wall.entries,
+      ],
+    };
+    const out = renderToStaticMarkup(<ShameWallView wall={mixed} displayCurrency="USD" rates={rates} />).replace(/<!-- -->/g, '');
+    expect(out).toMatch(/data-shame-group="sold"[\s\S]*data-shame-entry="GDX"[\s\S]*data-shame-entry="PDD 期权"[\s\S]*data-shame-group="held"[\s\S]*data-shame-entry="NKE 55C 2027-01"/);
+    expect(out).toContain('已卖出 11-19 · 确认亏损');
+    expect(out).toMatch(/data-shame-pending="true">卖价待补</);
+    expect(out).toContain('成本 $286.51');
+    expect(out).toContain('去「决策日志」补上卖出价');
+    expect(out).toMatch(/data-shame-sold-total="true">-\$1,200\.00</);
+  });
+
   it('加载中 / 取不到 / 没有亏损的', () => {
     expect(renderToStaticMarkup(<ShameWallView wall={null} loading displayCurrency="USD" rates={rates} />)).toContain('加载中');
     expect(renderToStaticMarkup(<ShameWallView wall={null} error="暂时取不到" displayCurrency="USD" rates={rates} />)).toContain('暂时取不到');

@@ -4,13 +4,18 @@
 //   · 还拿着的：按券商成本（cost_basis，覆盖全部历史买入）算浮亏；下面列出决策日志里记录的
 //     每一笔买入（日期、价格、买的时候在第几档、VIX、CNN）。
 //   · 已经卖掉的：决策日志里的买卖按先进先出配对算实亏；卖价没记录的按卖出当天收盘价。
-// 只挂亏损 ≥ 10% 的，按亏损幅度从大到小。每条配一句教训（买的时候在第几档）。
+//     期权也算（一张 = 100 股；决策日志里期权只记到标的，不分行权价）；期权卖价没记录就标「卖价待补」，
+//     去决策日志补上卖出价才算得出亏多少。
+// 只挂亏损 ≥ 10% 的（卖价待补的先挂上）。排序（2026-11-24 用户要求）：确认卖出 = 确认亏损，
+// 已卖的置顶、按亏损金额从大到小；卖价待补的排在已卖最后；还拿着的在下面，按亏损幅度从大到小。
+// 每条配一句教训（买的时候在第几档）。
 
 import { isDustTrade } from './decision-log.mjs';
 
 export const SHAME_MIN_LOSS_PCT = 10;
 const LEVERAGED = new Set(['TQQQ', 'SOXL', 'TSLL', 'NVDL', 'FNGU', 'FAS', 'UDOW', 'NAIL', 'UPRO', 'SPXL', 'TECL', 'SQQQ', 'QLD', 'SSO']);
 const TIER_NAMES = ['卖出档', '回调', '恐慌', '深度恐慌', '极端'];
+const OPTION_MULTIPLIER = 100;
 
 function finite(value) {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
@@ -85,18 +90,21 @@ export function buildShameWall({ positions = [], trades = [], closeAt = () => nu
     });
   }
 
-  // ── 已经卖掉的：正股 / ETF 按先进先出配对 ──
-  const bySymbol = new Map();
+  // ── 已经卖掉的：正股 / ETF、期权分开，各自按先进先出配对 ──
+  const groups = new Map();
   for (const t of live) {
-    if (t.asset_type === 'option') continue;
+    const assetType = t.asset_type === 'option' ? 'option' : 'stock';
     const symbol = norm(t.symbol);
-    if (!bySymbol.has(symbol)) bySymbol.set(symbol, []);
-    bySymbol.get(symbol).push(t);
+    const key = `${symbol}|${assetType}`;
+    if (!groups.has(key)) groups.set(key, { symbol, assetType, list: [] });
+    groups.get(key).list.push(t);
   }
-  for (const [symbol, list] of bySymbol) {
+  for (const { symbol, assetType, list } of groups.values()) {
+    const multiplier = assetType === 'option' ? OPTION_MULTIPLIER : 1;
     list.sort((a, b) => String(a.trade_time).localeCompare(String(b.trade_time)));
     const lots = [];
-    const closed = { cost: 0, proceeds: 0, buys: [], sells: [] };
+    // pending = 卖价没记录（期权没有收盘价可补）的那部分成本
+    const closed = { cost: 0, proceeds: 0, pendingCost: 0, buys: [], sells: [] };
     for (const t of list) {
       const qty = finite(t.qty);
       if (!qty || qty <= 0) continue;
@@ -107,40 +115,58 @@ export function buildShameWall({ positions = [], trades = [], closeAt = () => nu
       }
       const date = dateOf(t.trade_time);
       let exit = finite(t.price);
-      if (!exit || exit <= 0) exit = date ? finite(closeAt(symbol, date)) : null;
-      if (!exit || exit <= 0) continue;
+      if ((!exit || exit <= 0) && assetType === 'stock') exit = date ? finite(closeAt(symbol, date)) : null;
+      const priced = Boolean(exit && exit > 0);
+      if (!priced && assetType === 'stock') continue;
       let remaining = qty;
       let matched = false;
       while (remaining > 1e-9 && lots.length) {
         const lot = lots[0];
         const take = Math.min(lot.qty, remaining);
-        closed.cost += take * lot.price;
-        closed.proceeds += take * exit;
+        if (priced) {
+          closed.cost += take * lot.price * multiplier;
+          closed.proceeds += take * exit * multiplier;
+        } else {
+          closed.pendingCost += take * lot.price * multiplier;
+        }
         if (!closed.buys.includes(lot.record)) closed.buys.push(lot.record);
         lot.qty -= take;
         remaining -= take;
         matched = true;
         if (lot.qty <= 1e-9) lots.shift();
       }
-      if (matched) closed.sells.push({ date, qty, price: exit, estimated: !(finite(t.price) > 0) });
+      if (matched) closed.sells.push({ date, qty, price: priced ? exit : null, estimated: !(finite(t.price) > 0) });
     }
-    if (closed.cost <= 0) continue;
-    const pnl = closed.proceeds - closed.cost;
-    const pnlPct = (pnl / closed.cost) * 100;
-    if (pnlPct > -minLossPct) continue;
+    if (closed.cost <= 0 && closed.pendingCost <= 0) continue;
+    const pricePending = closed.pendingCost > 0;
+    const pnl = pricePending ? null : closed.proceeds - closed.cost;
+    const pnlPct = pnl === null ? null : (pnl / closed.cost) * 100;
+    if (pnlPct !== null && pnlPct > -minLossPct) continue;
+    const label = assetType === 'option' ? `${symbol} 期权` : symbol;
     entries.push({
-      key: `sold:${symbol}`, status: 'sold', symbol, label: symbol, assetType: 'stock',
-      qty: null, cost: closed.cost, value: closed.proceeds, pnl, pnlPct,
+      key: `sold:${symbol}|${assetType}`, status: 'sold', symbol, label, assetType,
+      qty: null,
+      cost: closed.cost + closed.pendingCost,
+      value: pricePending ? null : closed.proceeds,
+      pnl, pnlPct, pricePending,
+      soldAt: closed.sells.length ? closed.sells[closed.sells.length - 1].date : null,
       buys: closed.buys, sells: closed.sells,
-      lesson: shameLesson({ symbol, assetType: 'stock', buys: closed.buys }),
+      lesson: shameLesson({ symbol, assetType, buys: closed.buys }),
     });
   }
 
-  entries.sort((a, b) => a.pnlPct - b.pnlPct);
+  // 已卖的置顶：按亏损金额从大到小，卖价待补的排在已卖最后；还拿着的按亏损幅度从大到小
+  const rank = (e) => (e.status === 'sold' ? (e.pnl === null ? 1 : 0) : 2);
+  entries.sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? a.pnl - b.pnl : rank(a) === 2 ? a.pnlPct - b.pnlPct : 0));
+  const lossOf = (list) => list.reduce((sum, e) => sum + Math.min(0, e.pnl ?? 0), 0);
+  const sold = entries.filter((e) => e.status === 'sold');
   return {
     minLossPct,
     count: entries.length,
-    totalLoss: entries.reduce((sum, e) => sum + Math.min(0, e.pnl), 0),
+    totalLoss: lossOf(entries),
+    soldCount: sold.length,
+    soldLoss: lossOf(sold),
+    heldLoss: lossOf(entries.filter((e) => e.status === 'held')),
     entries,
   };
 }

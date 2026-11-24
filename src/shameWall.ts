@@ -19,9 +19,13 @@ export interface ShameEntry {
   label: string;
   assetType: 'stock' | 'option';
   cost: number;
-  value: number;
-  pnl: number;
-  pnlPct: number;
+  /** 卖价待补（期权卖出没有成交价）时这三项是 null */
+  value: number | null;
+  pnl: number | null;
+  pnlPct: number | null;
+  pricePending?: boolean;
+  /** 已卖的：最后一笔卖出的日期 */
+  soldAt?: string | null;
   buys: ShameBuy[];
   lesson: string | null;
 }
@@ -30,6 +34,10 @@ export interface ShameWallData {
   minLossPct: number;
   count: number;
   totalLoss: number;
+  /** 已卖（确认亏损）几笔、合计；还拿着的浮亏合计 */
+  soldCount?: number;
+  soldLoss?: number;
+  heldLoss?: number;
   entries: ShameEntry[];
 }
 

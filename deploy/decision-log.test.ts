@@ -412,14 +412,14 @@ describe('整批读空伪影', () => {
     expect(store.trades).toHaveLength(sells.length);
   });
 
-  it('只清掉数量对得上的买回，数量不同的买入留下', () => {
+  it('买回的数量对不上（17 → 读空 → 5）：这一只的卖出和买入都留下，净变化 −12 才对得上', () => {
     const changed = [...buys];
     changed[0] = { ...changed[0], quantity: 5 };
     const store = captureTrades(emptyDecisionLog(), { position_ledger: { recent_events: [...sells, ...changed] } }, {
       now: new Date('2026-10-16T08:00:00Z'),
     });
 
-    expect(store.trades.map((trade) => [trade.symbol, trade.side, trade.qty])).toEqual([['TSLA', 'BUY', 5]]);
+    expect(store.trades.map((trade) => [trade.symbol, trade.side, trade.qty])).toEqual([['TSLA', 'SELL', 17], ['TSLA', 'BUY', 5]]);
   });
 
   it('清库存时同样生效，但手动补录和填过理由的不碰', () => {
@@ -734,3 +734,44 @@ describe('成交日期用券商的对账日，不用同步时间', () => {
   });
 });
 
+
+describe('读空以后真卖掉的那一只（2026-11-23 PDD 期权）', () => {
+  // 线上实测：11-23 19:00 IBKR 读空，20 只整仓「卖出」；11-24 01:02 恢复，19 只买回——只有 PDD 期权没回来，是真卖了。
+  const sellAt = '2026-11-23T19:00:50.000-05:00';
+  const buyAt = '2026-11-24T01:02:14.000-05:00';
+  const held = [['TSLA', 17], ['QQQM', 90], ['NVDA', 110], ['META', 5], ['MCD', 15], ['GOOG', 47], ['PDD', 1]] as [string, number][];
+  const sells = held.map(([symbol, quantity]) => ({
+    broker: 'IBKR', symbol, side: 'SELL', quantity, price: null, price_source: 'unavailable', estimated: true,
+    asset_type: symbol === 'PDD' ? 'option' : 'stock', recorded_at: sellAt,
+  }));
+  const buys = held.filter(([symbol]) => symbol !== 'PDD').map(([symbol, quantity]) => ({
+    broker: 'IBKR', symbol, side: 'BUY', quantity, price: 100, price_source: 'broker_cost_delta', estimated: false,
+    asset_type: 'stock', recorded_at: buyAt,
+  }));
+
+  it('恢复以后没买回来的 PDD 卖出入账（价格待补），其余整批连买回都不入账', () => {
+    const store = captureTrades(emptyDecisionLog(), { position_ledger: { recent_events: [...sells, ...buys] } }, {
+      now: new Date('2026-11-24T08:00:00Z'),
+    });
+    expect(store.trades.map((t) => [t.symbol, t.side, t.asset_type, t.price])).toEqual([['PDD', 'SELL', 'option', null]]);
+  });
+
+  it('还没恢复（一只都没买回）：整批先不入账', () => {
+    const store = captureTrades(emptyDecisionLog(), { position_ledger: { recent_events: sells } }, {
+      now: new Date('2026-11-24T08:00:00Z'),
+    });
+    expect(store.trades).toEqual([]);
+  });
+
+  it('已存的「先买后卖」不当伪影清掉：前一天恢复记进来的 PDD 买入，和第二天真卖出，同一个推定收盘时刻也都留下', () => {
+    const buy = { broker: 'IBKR', symbol: 'PDD', side: 'BUY', quantity: 1, price: 2.865, price_source: 'broker_cost_delta', estimated: false, asset_type: 'option', recorded_at: '2026-11-22T21:56:03.000-05:00' };
+    const sell = { ...sells[sells.length - 1] };
+    const snapshot = (events: unknown[]) => ({ position_ledger: { recent_events: events }, broker_health: [{ broker: 'IBKR', as_of: '2026-11-23' }] });
+    const first = captureTrades(emptyDecisionLog(), snapshot([buy]), { now: new Date('2026-11-23T08:00:00Z') });
+    const second = captureTrades(first, snapshot([buy, sell]), { now: new Date('2026-11-24T08:00:00Z'), keepArtifacts: true });
+    const [buyTime, sellTime] = second.trades.map((t) => t.trade_time);
+    expect(sellTime).toBe(buyTime);
+    const cleaned = dropStoredSnapshotArtifacts(second, new Date('2026-11-24T09:00:00Z'));
+    expect(cleaned.trades.map((t) => t.side)).toEqual(['BUY', 'SELL']);
+  });
+});

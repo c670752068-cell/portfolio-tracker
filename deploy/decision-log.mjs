@@ -128,7 +128,7 @@ export function indicatorSnapshot(snapshot, symbol, channelReview) {
 // 一对一抵消后都不入日志；多出来的那条仍然保留。
 export const SNAPSHOT_ARTIFACT_WINDOW_MS = 10 * 60 * 1000;
 
-function artifactPairIndexes(entries, { symbolOf, sideOf, qtyOf, timeOf }) {
+function artifactPairIndexes(entries, { symbolOf, sideOf, qtyOf, timeOf, orderOf = null }) {
   const dropped = new Set();
   const ordered = entries
     .map((entry, index) => ({ index, time: Date.parse(timeOf(entry)) }))
@@ -144,6 +144,8 @@ function artifactPairIndexes(entries, { symbolOf, sideOf, qtyOf, timeOf }) {
       && symbolOf(entries[candidate.index]) === symbolOf(entry)
       && qtyOf(entries[candidate.index]) === qtyOf(entry)
       && sideOf(entries[candidate.index]) !== sideOf(entry)
+      // 给了先后（存进去的成交用同步时间）：只有先卖后买才算伪影；先买后卖（2026-11-23 PDD 期权）是真卖
+      && (orderOf === null || inSellThenBuyOrder(entries[item.index], entries[candidate.index], { sideOf, orderOf }))
     ));
     if (match) {
       dropped.add(item.index);
@@ -151,6 +153,13 @@ function artifactPairIndexes(entries, { symbolOf, sideOf, qtyOf, timeOf }) {
     }
   }
   return dropped;
+}
+
+function inSellThenBuyOrder(a, b, { sideOf, orderOf }) {
+  const [sell, buy] = sideOf(a) === 'SELL' ? [a, b] : [b, a];
+  const sellAt = Date.parse(orderOf(sell));
+  const buyAt = Date.parse(orderOf(buy));
+  return !Number.isFinite(sellAt) || !Number.isFinite(buyAt) || sellAt <= buyAt;
 }
 
 // 券商整个读空时，同一时间戳上会一次性差分出一大批「整仓卖出」，而且全都
@@ -171,14 +180,16 @@ function readEmptyBatchIndexes(entries, { symbolOf, sideOf, qtyOf, timeOf, price
     const symbols = new Set(indexes.map((index) => symbolOf(entries[index])));
     const everyPriceMissing = indexes.every((index) => priceOf(entries[index]) === null);
     if (symbols.size <= READ_EMPTY_MIN_SYMBOLS || !everyPriceMissing) continue;
+    // 先给每一笔找买回；恢复过（至少一只买回了）以后，没买回的就是真卖了（2026-11-23 PDD 期权），留下。
+    // 一只都没买回 = 还没恢复：先整批不入账，下次抓取再判断。
+    const buyBacks = new Map();
+    const taken = new Set();
     for (const index of indexes) {
-      dropped.add(index);
-      // 找这一笔对应的买回：同标的、同数量、时间在它之后、最早的一条。
       const sellTime = Date.parse(timeOf(entries[index]));
       const buyBack = entries
         .map((entry, position) => ({ entry, position, time: Date.parse(timeOf(entry)) }))
         .filter((item) => (
-          !dropped.has(item.position)
+          !taken.has(item.position)
           && sideOf(item.entry) === 'BUY'
           && symbolOf(item.entry) === symbolOf(entries[index])
           && qtyOf(item.entry) === qtyOf(entries[index])
@@ -186,7 +197,13 @@ function readEmptyBatchIndexes(entries, { symbolOf, sideOf, qtyOf, timeOf, price
           && item.time >= sellTime
         ))
         .sort((left, right) => left.time - right.time)[0];
-      if (buyBack) dropped.add(buyBack.position);
+      if (buyBack) { buyBacks.set(index, buyBack.position); taken.add(buyBack.position); }
+    }
+    const restored = buyBacks.size > 0;
+    for (const index of indexes) {
+      if (restored && !buyBacks.has(index)) continue;
+      dropped.add(index);
+      if (buyBacks.has(index)) dropped.add(buyBacks.get(index));
     }
   }
   return dropped;
@@ -224,6 +241,8 @@ export function dropStoredSnapshotArtifacts(store, now = new Date()) {
     qtyOf: (trade) => numeric(trade.qty),
     timeOf: (trade) => String(trade.trade_time || ''),
     priceOf: (trade) => numeric(trade.price),
+    // 存进去的成交时间是推定的收盘时刻，先后看同步时间
+    orderOf: (trade) => String(trade.synced_at || trade.trade_time || ''),
   };
   const trades = candidates.map((item) => item.trade);
   const paired = artifactPairIndexes(trades, accessors);
