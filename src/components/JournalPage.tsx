@@ -30,6 +30,7 @@ import { PeakDistanceStrip } from './PeakDistanceStrip';
 import { PanicDropLog } from './PanicDropLog';
 import { PositionGuardBar } from './PositionGuardBar';
 import { VolatilitySection } from './VolatilityPanel';
+import { QqqSpyGapSection } from './QqqSpyGap';
 import { capSignalsFrom, positionGuard as buildPositionGuard, type PositionGuard } from '../positionGuard';
 import type { PanicDrop } from '../panicDrop';
 import type { IndexFlash } from './IndexTripletCard';
@@ -293,6 +294,7 @@ function AlertLogPanel({
       {guard && <PositionGuardBar guard={guard} displayCurrency={displayCurrency} rates={rates} />}
       {panicDrop && <PanicDropLog panic={panicDrop} />}
       <VolatilitySection />
+      <QqqSpyGapSection />
       <div className="flex items-center justify-between gap-2">
         <span className="shrink-0 rounded-full bg-buy px-2.5 py-1 text-[11px] font-medium text-white">全部</span>
         <span className="shrink-0 text-[10px] tabular-nums text-ink-muted" role="status">

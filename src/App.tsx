@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TqqqLadderPanel } from './components/TqqqLadderPanel';
+import { QqqSpyGapOverview } from './components/QqqSpyGap';
 import { buildLadderModel } from './tqqqLadderModel';
 import { buildSellWatch, useChannelAlerts } from './sellWatch';
 import { heldTechnicalSymbols, technicalSymbolName } from './technicalSymbols';
@@ -717,6 +718,8 @@ export default function App() {
             model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates}
             regime={regime} onRegimeChange={changeRegime}
           />
+          {/* QQQ vs SPY 年涨幅差（用户 2026-11-23 要求）：超涨提醒减 QQQ / TQQQ / 科技股 */}
+          <QqqSpyGapOverview />
           {latestAlert && (
             <div className="rounded-2xl border border-trim/40 border-l-4 border-l-trim bg-trim/10 p-4 text-sm leading-relaxed text-ink-primary">
               <strong><span className="tabular-nums">{latestAlert.symbol}</span> 目标提醒已触发</strong> · <span className="tabular-nums">{latestAlert.last_reminder_at}</span>。只提醒不下单，请在券商 App 手动执行。

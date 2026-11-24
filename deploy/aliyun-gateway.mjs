@@ -77,6 +77,7 @@ import { portfolioDayLoss } from './portfolio-loss.mjs';
 import { evaluateTqqqGate, tqqqGateEvents, tqqqGateNote, tqqqHoldings, walkTqqqLadder } from './tqqq-gate.mjs';
 import { buildShameWall } from './shame-wall.mjs';
 import { betaSymbolsFromPositions, computeBetaStats } from './portfolio-beta.mjs';
+import { adjustedClosesFromYahoo, buildQqqSpyGap } from './qqq-spy-gap.mjs';
 import { buildDataSourceStatus, opendReadingForAlerts } from './data-sources.mjs';
 import { makeOpendProbe } from './opend-probe.mjs';
 import { createSectorRotationRoute } from './sector-rotation.mjs';
@@ -1091,6 +1092,42 @@ async function handlePortfolioBetaRoute(url, req, res) {
   return true;
 }
 
+// ── QQQ 和 SPY 的涨幅差（规则见 qqq-spy-gap.mjs）──
+// 年涨幅要含分红（和券商年 K 线一致），所以单独取 2 年复权日线；只算到 SPY 最后一根完整收盘。30 分钟缓存。
+let QQQ_SPY_CACHE = { at: 0, value: null };
+async function adjustedDailyCloses(symbol, lastClosed) {
+  const data = await getJsonOverIpv4(
+    buildYahooSlopeChartUrl(symbol, '2y'),
+    { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
+    15_000,
+  );
+  // 万一不知道最后完整收盘：去掉美东今天那一根（可能还在盘中）
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+  return adjustedClosesFromYahoo(data, { lastClosed, today });
+}
+async function loadQqqSpyGap() {
+  if (QQQ_SPY_CACHE.value && +new Date() - QQQ_SPY_CACHE.at < 30 * 60_000) return QQQ_SPY_CACHE.value;
+  const lastClosed = (await closedDailySeries('SPY')).at(-1)?.date ?? null;
+  const [qqq, spy] = await Promise.all([adjustedDailyCloses('QQQ', lastClosed), adjustedDailyCloses('SPY', lastClosed)]);
+  const value = buildQqqSpyGap({ qqq, spy });
+  if (value.available) QQQ_SPY_CACHE = { at: +new Date(), value };
+  return value;
+}
+
+async function handleQqqSpyRoute(url, req, res) {
+  if (url.pathname !== '/api/portfolio/qqq-spy') return false;
+  if (req.method !== 'GET') {
+    sendJson(res, 405, { error: { code: 'method_not_allowed', message: 'QQQ / SPY 涨幅差只读' } });
+    return true;
+  }
+  try {
+    sendJson(res, 200, { gap: await loadQqqSpyGap() });
+  } catch (error) {
+    sendJson(res, 200, { gap: QQQ_SPY_CACHE.value, error: error instanceof Error ? error.message : 'QQQ / SPY 涨幅差计算失败' });
+  }
+  return true;
+}
+
 // ── 耻辱柱（规则见 shame-wall.mjs）──
 // 持仓用券商成本算浮亏；决策日志的买卖先进先出算实亏；每笔买入标出当天收盘在第几档。30 分钟缓存。
 let SHAME_CACHE = { at: 0, value: null, live: false };
@@ -1567,6 +1604,7 @@ const server = createServer(async (req, res) => {
   if (await handleVolatilityRoute(url, req, res)) return;
   if (await handleTqqqGateRoute(url, req, res)) return;
   if (await handlePortfolioBetaRoute(url, req, res)) return;
+  if (await handleQqqSpyRoute(url, req, res)) return;
   if (await handleShameWallRoute(url, req, res)) return;
   if (await handlePanicRoute(url, req, res)) return;
   if (await handleOvernightQuotesRoute(url, req, res)) return;

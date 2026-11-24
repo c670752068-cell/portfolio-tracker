@@ -87,6 +87,10 @@ export function getServerPortfolioBetaUrl(): string {
   return apiUrl('/api/portfolio/beta');
 }
 
+export function getServerQqqSpyUrl(): string {
+  return apiUrl('/api/portfolio/qqq-spy');
+}
+
 export function getServerShameWallUrl(): string {
   return apiUrl('/api/portfolio/shame-wall');
 }
