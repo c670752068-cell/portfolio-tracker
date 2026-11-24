@@ -54,7 +54,10 @@ describe('耻辱柱页面', () => {
     expect(out).toMatch(/data-shame-pending="true">卖价待补</);
     expect(out).toContain('成本 $286.51');
     expect(out).toContain('去「决策日志」补上卖出价');
-    expect(out).toMatch(/data-shame-sold-total="true">-\$1,200\.00</);
+    expect(out).toMatch(/data-shame-sold-total="true">-\$1,200\.00 \+ 1 笔待补</);
+    // 已卖的全都卖价待补：不写 $0.00
+    const onlyPending = { ...mixed, soldLoss: 0, entries: mixed.entries.filter((e) => e.key !== 'sold:GDX|stock') };
+    expect(renderToStaticMarkup(<ShameWallView wall={onlyPending} displayCurrency="USD" rates={rates} />)).toMatch(/data-shame-sold-total="true">卖价待补</);
   });
 
   it('加载中 / 取不到 / 没有亏损的', () => {

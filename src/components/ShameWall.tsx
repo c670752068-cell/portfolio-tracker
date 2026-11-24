@@ -66,13 +66,17 @@ export function ShameWallView({ wall, loading = false, error = '', displayCurren
   if (!wall) return <p className="rounded-2xl bg-surface-raised p-4 text-center text-sm text-ink-muted">耻辱柱{error || '暂时取不到'}</p>;
   const sold = wall.entries.filter((entry) => entry.status === 'sold');
   const held = wall.entries.filter((entry) => entry.status === 'held');
+  const pending = sold.filter((entry) => entry.pnl === null).length;
+  const soldText = pending === sold.length && pending > 0
+    ? '卖价待补'
+    : `${money(wall.soldLoss ?? 0)}${pending > 0 ? ` + ${pending} 笔待补` : ''}`;
   return (
     <section data-shame-wall className="space-y-2">
       <div className="rounded-2xl border border-loss/30 bg-loss/10 p-3 md:p-4">
         <p className="text-xs text-ink-secondary">耻辱柱 · 亏损 ≥ {wall.minLossPct}% 的买入</p>
         <p className="mt-0.5 text-2xl font-bold text-loss tabular-nums" data-shame-total>{money(wall.totalLoss)}</p>
         <p className="text-xs text-ink-secondary tabular-nums">
-          已卖确认亏 <b className="text-loss" data-shame-sold-total>{money(wall.soldLoss ?? 0)}</b>（{sold.length} 笔）
+          已卖确认亏 <b className="text-loss" data-shame-sold-total>{soldText}</b>（{sold.length} 笔）
           · 还拿着浮亏 <b className="text-loss">{money(wall.heldLoss ?? 0)}</b>（{held.length} 笔）
         </p>
       </div>
