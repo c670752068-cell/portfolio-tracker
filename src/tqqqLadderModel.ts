@@ -2,6 +2,8 @@
 // 买入状态（TQQQ / QQQM / 期权）、当前总仓位、市场位置（SPY / VIX 刻度尺、五档）、情景亏损。
 // 只做计算，不画界面；界面在 components/TqqqLadderPanel.tsx。
 import { capitalBase, committedShares } from './capitalBase';
+import type { LiveIndex } from './liveIndexQuotes';
+import { SESSION_LABELS } from './marketStatusBar';
 import type { PortfolioBeta } from './portfolioBeta';
 import type { PositionGuard } from './positionGuard';
 import type { SellWatch } from './sellWatch';
@@ -85,6 +87,8 @@ export interface TierPlan {
   table: TqqqStepTable;
   /** 一句提醒（回调档：买了也赚不到多少） */
   note?: string;
+  /** 当前档：实时读数到了另一个台阶（还没收盘确认） */
+  liveStep?: { label: string; row: TqqqStep };
 }
 
 export function tierPlan(steps: TqqqSteps, tier: number, depthPct: number, table: TqqqStepTable, current: boolean): TierPlan | null {
@@ -122,9 +126,20 @@ export interface LadderModel {
     cnn: number | null; signalVix: number | null; panicOpen: boolean | null;
   } | null;
   beta: { value: number; cap: number | null; atCap: boolean } | null;
+  /**
+   * 市场位置（2026-11-28 起和日志同步）：spy / vix / drawdownPct / 指针用「现在」的读数（日志同一个行情代理，
+   * 盘前 / 盘中 / 盘后 / 夜盘 / 休市都是当时的价）；拿不到就用收盘价。close 是收盘确认的那一份。
+   * liveTier = 按现在读数算的档位（规则同服务器 rawTierFor，200 日线向下降一档）；tier 仍是收盘确认的。
+   */
   market: {
     spy: number; spyHigh: number; spyHighDate: string; drawdownPct: number; slopePct: number; trendOk: boolean;
     vix: number; spyMarker: number; vixMarker: number; spyTicks: RulerTick[]; vixTicks: RulerTick[];
+    /** 现在的读数属于哪个时段（盘前 / 盘中 / 盘后 / 夜盘 / 休市）；null = 没有实时价，显示的是收盘 */
+    liveLabel: string | null;
+    liveTier: number;
+    /** 收盘读数对应的档位（不算一档一批的间隔） */
+    closeTier: number;
+    close: { spy: number; vix: number; drawdownPct: number; date: string | null };
   } | null;
   /** 默认展开哪一档：下一档；已在最高档就看当前档 */
   defaultTier: number;
@@ -161,7 +176,16 @@ function tqqqOptionValue(metrics: PortfolioMetrics | null): number {
     .reduce((sum, m) => sum + Math.abs(m.marketValue), 0) ?? 0;
 }
 
-export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta, bearMode = false, sellWatch = null }: {
+/** 按读数算档位：SPY 回撤（正数，例如 7.3）和 VIX 都过线的最高一档；200 日线向下降一档。规则同服务器 rawTierFor。 */
+export function tierForReading(drawdownPct: number, vix: number, tiers: readonly TqqqTier[], trendOk = true): number {
+  let raw = 0;
+  for (const level of tiers) {
+    if (drawdownPct >= level.spyDrawdownMinPct && (level.vixCloseMin === null || vix >= level.vixCloseMin)) raw = Math.max(raw, level.tier);
+  }
+  return trendOk ? raw : Math.max(0, raw - 1);
+}
+
+export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta, bearMode = false, sellWatch = null, live = null }: {
   gate: TqqqGate | null;
   metrics: PortfolioMetrics | null;
   guard: PositionGuard | null;
@@ -170,6 +194,8 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   tqqqBeta: number | null;
   bearMode?: boolean;
   sellWatch?: SellWatch | null;
+  /** 日志同源的实时 SPY、VIX；没有就全用收盘 */
+  live?: LiveIndex | null;
 }): LadderModel {
   const tiers = gate?.config?.tiers ?? FALLBACK_TIERS;
   const tier = gate && gate.state !== 'unknown' && gate.tier !== undefined ? gate.tier : null;
@@ -250,13 +276,25 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
     const vixTicks: RulerTick[] = [20, 30, 36, 45].map((v) => ({ at: ((v - VIX_RULER[0]) / (VIX_RULER[1] - VIX_RULER[0])) * 100, label: String(v) }));
     const clamp = (v: number) => Math.max(0, Math.min(100, v));
     const trend = gate.conditions?.find((c) => c.id === 'trend');
+    const trendOk = trend?.met !== false;
+    // 现在的读数：日志同源的实时价优先，拿不到用收盘
+    const liveSpy = live?.spy != null && live.spy > 0 ? live.spy : null;
+    const liveVix = live?.vix != null && live.vix > 0 ? live.vix : null;
+    const spyNow = liveSpy ?? gate.spy.close;
+    const vixNow = liveVix ?? gate.vix.close;
+    const drawdownNow = liveSpy !== null ? Math.max(0, (1 - liveSpy / gate.spy.high) * 100) : -gate.spy.drawdownPct;
+    const hasLive = liveSpy !== null || liveVix !== null;
     market = {
-      spy: gate.spy.close, spyHigh: gate.spy.high, spyHighDate: gate.spy.highDate,
-      drawdownPct: -gate.spy.drawdownPct, slopePct: gate.spy.slopePct, trendOk: trend?.met !== false,
-      vix: gate.vix.close,
-      spyMarker: clamp((-gate.spy.drawdownPct / SPY_RULER_MAX) * 100),
-      vixMarker: clamp(((gate.vix.close - VIX_RULER[0]) / (VIX_RULER[1] - VIX_RULER[0])) * 100),
+      spy: spyNow, spyHigh: gate.spy.high, spyHighDate: gate.spy.highDate,
+      drawdownPct: drawdownNow, slopePct: gate.spy.slopePct, trendOk,
+      vix: vixNow,
+      spyMarker: clamp((drawdownNow / SPY_RULER_MAX) * 100),
+      vixMarker: clamp(((vixNow - VIX_RULER[0]) / (VIX_RULER[1] - VIX_RULER[0])) * 100),
       spyTicks, vixTicks,
+      liveLabel: hasLive ? (live?.session ? SESSION_LABELS[live.session] ?? '实时' : '实时') : null,
+      liveTier: tierForReading(drawdownNow, vixNow, tiers, trendOk),
+      closeTier: gate.marketTier ?? gate.tier ?? 0,
+      close: { spy: gate.spy.close, vix: gate.vix.close, drawdownPct: -gate.spy.drawdownPct, date: gate.asOf ?? null },
     };
   }
 
@@ -264,7 +302,12 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   if (gate?.marketTier !== undefined && tier !== null && gate.marketTier > tier) {
     notes.push(`收盘已到第 ${gate.marketTier} 档，${gate.nextBatchInSessions != null ? `再过 ${gate.nextBatchInSessions} 个交易日` : '满间隔后'}才放开`);
   }
-  if (gate?.preview?.wouldOpen) {
+  // 实时读数和收盘确认的档位不一样：写清楚，等收盘确认（这时以日志同源的实时价为准，不再用服务器的盘中预览）
+  if (market && market.liveLabel && tier !== null && market.liveTier !== (gate?.marketTier ?? tier)) {
+    notes.push(market.liveTier > (gate?.marketTier ?? tier)
+      ? `${market.liveLabel}已到第 ${market.liveTier} 档，等收盘确认，现在不要买`
+      : `${market.liveLabel}回到第 ${market.liveTier} 档，等收盘确认`);
+  } else if (!market?.liveLabel && gate?.preview?.wouldOpen) {
     notes.push(`盘中已到${gate.preview.tier !== undefined ? `第 ${gate.preview.tier} 档` : '更高一档'}，等收盘确认，现在不要买`);
   }
 
@@ -332,7 +375,11 @@ export function tierDetail(model: LadderModel, index: number): TierDetail | null
   const vixGap = level.vixCloseMin === null ? '无门槛' : market.vix >= level.vixCloseMin ? '已达到' : `差 ${(level.vixCloseMin - market.vix).toFixed(2)}`;
   const vixTarget = level.vixCloseMin === null ? '' : `≥ ${level.vixCloseMin}`;
 
-  const plan = tierPlan(model.steps, index, market.drawdownPct, model.stepTable, role === 'current');
+  const plan = tierPlan(model.steps, index, market.close.drawdownPct, model.stepTable, role === 'current');
+  if (plan && role === 'current' && market.liveLabel) {
+    const liveFound = tqqqStepsFor(model.steps, index, market.drawdownPct, model.stepTable);
+    if (liveFound && liveFound.index !== plan.active) plan.liveStep = { label: market.liveLabel, row: liveFound.rows[liveFound.index] };
+  }
   const tierMaxTqqq = plan ? plan.steps[plan.steps.length - 1].tqqq : level.tqqqCapPct;
   let tqqqRoom = 0;
   let tqqqNote: string;

@@ -6,6 +6,7 @@ import { buildSellWatch, useChannelAlerts } from './sellWatch';
 import { heldTechnicalSymbols, technicalSymbolName } from './technicalSymbols';
 import { cnnScoreFrom } from './marketStatusBar';
 import { useTqqqGate } from './tqqqGate';
+import { useLiveIndexQuotes } from './liveIndexQuotes';
 import { computePortfolioBeta, useBetaStats } from './portfolioBeta';
 import { loadRegimeChoice, saveRegimeChoice, type Regime } from './regimeScenarios';
 import { tqqqLimitNote, tqqqLimits } from './tqqqLimits';
@@ -503,10 +504,12 @@ export default function App() {
     cnn: cnnScoreFrom(quantAnalysis).score, vix: tqqqGate?.vix?.close ?? null,
   }), [channelAlerts, metrics, portfolio.holdings, quantAnalysis, tqqqGate]);
   // 「TQQQ 分档与仓位」模块（按 ChatGPT 设计稿）：买入状态、总仓位、市场位置、情景亏损
+  // 市场位置的 SPY、VIX 和日志同源（盘前 / 盘中 / 盘后 / 夜盘都是当时的价）；档位仍按收盘确认
+  const liveIndex = useLiveIndexQuotes();
   const ladderModel = useMemo(() => buildLadderModel({
     gate: tqqqGate, metrics, guard: capGuard, beta: portfolioBeta, limits: tqqqLimitState,
-    tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear', sellWatch,
-  }), [tqqqGate, metrics, capGuard, portfolioBeta, tqqqLimitState, betaStats, regime, sellWatch]);
+    tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear', sellWatch, live: liveIndex,
+  }), [tqqqGate, metrics, capGuard, portfolioBeta, tqqqLimitState, betaStats, regime, sellWatch, liveIndex]);
   const tqqqLimitText = useMemo(
     () => tqqqLimitNote(tqqqLimitState, (value) => formatDisplayMoney(value, settings.displayCurrency, rates)),
     [tqqqLimitState, settings.displayCurrency, rates],

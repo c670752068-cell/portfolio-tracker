@@ -206,3 +206,34 @@ describe('第 0 档 = 卖出档：只写拿着的哪些该卖、卖多少', () =
     expect(html()).toMatch(/data-tier-button="0"[\s\S]*?卖出档/);
   });
 });
+
+describe('市场位置：实时读数和收盘确认', () => {
+  const friday = { ...gate, tier: 1, tierName: '回调', marketTier: 1, spy: { ...gate.spy!, close: 728.32, drawdownPct: -6.52 }, vix: { close: 23.81 } };
+  const make = (live: { spy: number; vix: number; session: string } | null) => buildLadderModel({
+    gate: friday, metrics, guard, beta, tqqqBeta: 3.8, live,
+    limits: { room: 0, binding: 'ladder', pending: false, lines: [] },
+  });
+  const html = (m: ReturnType<typeof make>) => renderToStaticMarkup(<TqqqLadderPanel model={m} displayCurrency="USD" rates={rates} />).replace(/<!-- -->/g, '');
+
+  it('休市：SPY 写「休市 $731.30」，右边写收盘 $728.32；档位一样就不出实时徽章', () => {
+    const out = html(make({ spy: 731.3, vix: 23.81, session: 'closed' }));
+    expect(out).toMatch(/data-session-chip="true">休市</);
+    expect(out).toContain('$731.30');
+    expect(out).toMatch(/data-spy-close="true"[^>]*>收盘 \$728\.32 · −6\.5%</);
+    expect(out).not.toContain('data-live-pill');
+    expect(out).not.toContain('data-vix-close');
+  });
+
+  it('盘中到了第 2 档：闪一个「盘中 第 2 档」，收盘那个写「第 1 档 · 回调 · 收盘」，第 2 档按钮写「盘中」', () => {
+    const out = html(make({ spy: 779.09 * 0.895, vix: 31, session: 'regular' }));
+    expect(out).toMatch(/data-live-pill="2"[^>]*>盘中 第 2 档</);
+    expect(out).toMatch(/data-stage-pill="true"[^>]*>第 1 档 · 回调 · 收盘</);
+    expect(out).toMatch(/data-tier-button="2"[\s\S]*?第 2 档 · 盘中/);
+    expect(out).toMatch(/data-vix-close="true">收盘 23\.81</);
+    expect(out).toContain('盘中已到第 2 档，等收盘确认，现在不要买');
+  });
+
+  it('没有实时价：标「收盘」', () => {
+    expect(html(make(null))).toMatch(/data-session-chip="true">收盘</);
+  });
+});

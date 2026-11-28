@@ -147,3 +147,44 @@ it('页面刚打开、总仓位和 Beta 还没算出来：QQQM、期权也先写
 it('还没读到分档：ready = false', () => {
   expect(buildLadderModel({ gate: null, metrics, guard: null, beta: null, limits: null, tqqqBeta: null }).ready).toBe(false);
 });
+
+describe('市场位置和日志同步（2026-11-28）：现在的读数用日志同源的实时价，档位仍按收盘确认', () => {
+  // 11-27 收盘 SPY 728.32（−6.5%）、VIX 23.81；周末「休市」报价 SPY 731.30
+  const friday = { ...gate, tier: 1, tierName: '回调', marketTier: 1, spy: { ...gate.spy!, close: 728.32, drawdownPct: -6.52 }, vix: { close: 23.81 } };
+
+  it('有实时价：SPY、回撤、指针都用实时；收盘那一份另外留着；标「休市」', () => {
+    const m = buildLadderModel({ gate: friday, metrics, guard: guard(61.9), beta: beta(1.43), limits: limits(0), tqqqBeta: 3.8, live: { spy: 731.3, vix: 23.81, session: 'closed' } });
+    expect(m.market!.spy).toBe(731.3);
+    expect(m.market!.drawdownPct).toBeCloseTo((1 - 731.3 / 779.09) * 100, 9);
+    expect(m.market!.liveLabel).toBe('休市');
+    expect(m.market!.close).toEqual({ spy: 728.32, vix: 23.81, drawdownPct: 6.52, date: OPEN.asOf });
+    expect(m.market!.liveTier).toBe(1);
+    expect(m.tier).toBe(1);
+  });
+
+  it('没有实时价：全用收盘，标签为空', () => {
+    const m = buildLadderModel({ gate: friday, metrics, guard: guard(61.9), beta: beta(1.43), limits: limits(0), tqqqBeta: 3.8 });
+    expect(m.market!.spy).toBe(728.32);
+    expect(m.market!.drawdownPct).toBeCloseTo(6.52, 9);
+    expect(m.market!.liveLabel).toBeNull();
+  });
+
+  it('盘中已到第 2 档（SPY −10.5%、VIX 31）：写「盘中已到第 2 档，等收盘确认」；档位还是第 1 档；台阶照收盘', () => {
+    const m = buildLadderModel({ gate: friday, metrics, guard: guard(61.9), beta: beta(1.43), limits: limits(0), tqqqBeta: 3.8, live: { spy: 779.09 * 0.895, vix: 31, session: 'regular' } });
+    expect(m.market!.liveTier).toBe(2);
+    expect(m.tier).toBe(1);
+    expect(m.notes).toContain('盘中已到第 2 档，等收盘确认，现在不要买');
+    const d1 = tierDetail(m, 1)!;
+    expect(d1.plan!.row.at).toBe(5); // 收盘 −6.5% → −5% 这一步
+    expect(d1.plan!.liveStep?.row.at).toBe(10); // 实时 −10.5% → −10% 这一步，等收盘确认
+    const d2 = tierDetail(m, 2)!;
+    expect(d2.spyMet).toBe(true);
+    expect(d2.vixMet).toBe(true);
+  });
+
+  it('200 日线向下：实时档位也降一档', () => {
+    const down = { ...friday, conditions: friday.conditions!.map((c) => (c.id === 'trend' ? { ...c, met: false } : c)) };
+    const m = buildLadderModel({ gate: down, metrics, guard: guard(61.9), beta: beta(1.43), limits: limits(0), tqqqBeta: 3.8, live: { spy: 779.09 * 0.895, vix: 31, session: 'regular' } });
+    expect(m.market!.liveTier).toBe(1);
+  });
+});

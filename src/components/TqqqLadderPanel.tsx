@@ -93,6 +93,8 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
     return <section data-tqqq-ladder="loading" className={`${card} text-sm text-ink-muted`}>TQQQ 分档读取中…（读到之前按不能买处理）</section>;
   }
   const { position, beta, market } = model;
+  // 实时读数（和日志同源）算出来的档位和收盘确认的不一样
+  const liveDiffers = market !== null && market.liveLabel !== null && market.liveTier !== market.closeTier;
   const tierColor = TIER_COLORS[Math.max(0, Math.min(4, model.tier ?? 0))];
   const scenario = regimeScenario(regime, {
     spy: null, qqqm: null, tqqq: null,
@@ -218,8 +220,13 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             title="市场位置"
             right={(
               <div className="flex items-center gap-1.5">
-                <span className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-extrabold text-white shadow-sm md:text-sm" style={{ background: tierColor }} data-stage-pill>
-                  {(model.tier ?? 0) >= 2 ? '⚠ ' : ''}第 {model.tier} 档 · {model.tierName}
+                {liveDiffers && (
+                  <span className="alert-pulse inline-flex items-center rounded-lg px-2 py-1 text-[11px] font-extrabold text-white shadow-sm md:text-xs" style={{ background: TIER_COLORS[market.liveTier] }} data-live-pill={market.liveTier}>
+                    {market.liveLabel} 第 {market.liveTier} 档
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-extrabold text-white shadow-sm md:text-sm" style={{ background: tierColor }} data-stage-pill title="按 SPY、VIX 收盘确认的档位">
+                  {(model.tier ?? 0) >= 2 ? '⚠ ' : ''}第 {model.tier} 档 · {model.tierName}{liveDiffers ? ' · 收盘' : ''}
                 </span>
                 <span className="group relative">
                   <button type="button" aria-label="查看分档与仓位规则" data-rules-trigger className="grid h-8 w-8 min-h-0 place-items-center rounded-lg text-ink-muted hover:bg-buy/10 hover:text-buy focus:bg-buy/10 focus:text-buy">ⓘ</button>
@@ -238,9 +245,12 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             <div data-market="spy">
               <div className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
                 <span className="text-sm font-bold text-ink-primary">SPY</span>
+                <SessionChip label={market.liveLabel} />
                 <strong className="text-2xl font-extrabold tracking-tight md:text-3xl" style={{ color: spyColor }}>${market.spy.toFixed(2)}</strong>
                 <span className="rounded-md px-1.5 py-0.5 text-xs font-extrabold text-white" style={{ background: spyColor }}>−{market.drawdownPct.toFixed(1)}%</span>
-                <span className="ml-auto text-[11px] text-ink-muted" title={`52 周高点 $${market.spyHigh.toFixed(2)}（${market.spyHighDate}）`}>距 52 周高点</span>
+                <span className="ml-auto text-[11px] text-ink-muted" title={`52 周高点 ${market.spyHigh.toFixed(2)}（${market.spyHighDate}）`} data-spy-close>
+                  {market.liveLabel ? `收盘 $${market.close.spy.toFixed(2)} · −${market.close.drawdownPct.toFixed(1)}%` : '距 52 周高点'}
+                </span>
               </div>
               <Ruler
                 ticks={market.spyTicks}
@@ -252,8 +262,10 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             <div data-market="vix">
               <div className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
                 <span className="text-sm font-bold text-ink-primary">VIX</span>
+                <SessionChip label={market.liveLabel} />
                 <strong className="text-2xl font-extrabold tracking-tight md:text-3xl" style={{ color: vixColor }}>{market.vix.toFixed(2)}</strong>
                 <span className="rounded-md px-1.5 py-0.5 text-xs font-extrabold text-white" style={{ background: vixColor }}>{VIX_MOOD[vixLevel(market.vix)]}</span>
+                {market.liveLabel && Math.abs(market.vix - market.close.vix) >= 0.005 && <span className="text-[11px] text-ink-muted" data-vix-close>收盘 {market.close.vix.toFixed(2)}</span>}
                 <span className={`ml-auto text-[11px] ${market.trendOk ? 'text-ink-muted' : 'font-semibold text-loss'}`}>
                   SPY 200 日线 {market.trendOk ? '↑' : '↓'} {market.slopePct >= 0 ? '+' : ''}{market.slopePct.toFixed(2)}%
                 </span>
@@ -284,7 +296,7 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
                   <span className={`flex items-center justify-center gap-1 text-[10px] font-extrabold md:text-xs ${current ? 'text-white' : 'text-ink-primary'}`}>
                     {!current && <i className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: TIER_COLORS[t.tier] }} />}{t.name}
                   </span>
-                  <small className={`text-[9px] md:text-[10px] ${current ? 'font-bold text-white/90' : 'text-ink-muted'}`}>第 {t.tier} 档{current ? ' · 现在' : ''}</small>
+                  <small className={`text-[9px] md:text-[10px] ${current ? 'font-bold text-white/90' : t.tier === market.liveTier && liveDiffers ? 'font-bold text-ink-primary' : 'text-ink-muted'}`}>第 {t.tier} 档{current ? (liveDiffers ? ' · 收盘' : ' · 现在') : t.tier === market.liveTier && liveDiffers ? ` · ${market.liveLabel}` : ''}</small>
                 </button>
               );
             })}
@@ -407,6 +419,11 @@ function PlanStrip({ plan, position, tqqqHeldPct, color }: { plan: TierPlan; pos
         <p className="rounded-lg bg-gain/10 px-2 py-1.5" data-plan-first><span className="mr-1.5 text-[10px] font-bold text-gain md:text-[11px]">先买</span><b className="font-extrabold text-ink-primary">{row.first}</b></p>
         <p className="rounded-lg bg-loss/10 px-2 py-1.5" data-plan-avoid><span className="mr-1.5 text-[10px] font-bold text-loss md:text-[11px]">不买</span><b className="font-extrabold text-ink-primary">{row.avoid}</b></p>
       </div>
+      {plan.liveStep && (
+        <p className="px-3 pb-2.5 text-xs font-extrabold text-amber-600 dark:text-amber-400" data-plan-live-step={plan.liveStep.row.at}>
+          ⏳ {plan.liveStep.label}已到 −{plan.liveStep.row.at}% 这一步（合计 ≤ {plan.liveStep.row.total}%），等收盘确认
+        </p>
+      )}
       {plan.note && <p className="px-3 pb-2.5 text-xs font-extrabold text-amber-600 dark:text-amber-400" data-plan-note>⚠ {plan.note}</p>}
     </div>
   );
@@ -455,6 +472,15 @@ function TierDetailBox({ d, money, position }: { d: Detail; money: (value: numbe
       {d.plan && <PlanStrip plan={d.plan} position={position} tqqqHeldPct={d.heldPct} color={color} />}
       {verdict && <p className={`px-3 py-2 text-xs font-extrabold md:text-sm ${verdict.cls}`} data-tier-room={Math.round(d.tqqqRoom)}>{verdict.text}</p>}
     </div>
+  );
+}
+
+/** 读数属于哪个时段：盘前 / 盘中 / 盘后 / 夜盘 / 休市；没有实时价写「收盘」 */
+function SessionChip({ label }: { label: string | null }) {
+  return (
+    <span className={`rounded px-1 py-px text-[10px] font-bold ${label ? 'bg-buy/15 text-buy' : 'bg-neutral/30 text-ink-muted'}`} data-session-chip>
+      {label ?? '收盘'}
+    </span>
   );
 }
 
