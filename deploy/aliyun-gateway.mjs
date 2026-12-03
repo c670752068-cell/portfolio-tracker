@@ -76,6 +76,7 @@ import { feedOutageReading, markQuoteFreshness, pickOvernightQuote } from './quo
 import { portfolioDayLoss } from './portfolio-loss.mjs';
 import { evaluateTqqqGate, tqqqGateEvents, tqqqGateNote, tqqqHoldings, walkTqqqLadder } from './tqqq-gate.mjs';
 import { buildShameWall } from './shame-wall.mjs';
+import { createNetWorthRoute } from './net-worth.mjs';
 import { betaSymbolsFromPositions, computeBetaStats } from './portfolio-beta.mjs';
 import { adjustedClosesFromYahoo, buildQqqSpyGap } from './qqq-spy-gap.mjs';
 import { buildDataSourceStatus, opendReadingForAlerts } from './data-sources.mjs';
@@ -973,6 +974,12 @@ const handleDecisionLogRoute = createDecisionLogRoute({
   sendJson,
   readBody: readPositionsBody,
 });
+// 资产总值：券商以外的资产、负债由用户自己填，和决策日志放在同一个数据目录
+const handleNetWorthRoute = createNetWorthRoute({
+  root: PORTFOLIO_ALERTS_ROOT,
+  sendJson,
+  readBody: readPositionsBody,
+});
 
 // 量化快照一上传就把推算成交和当日净值抓进决策日志：recent_events 只留最近
 // 50 条，不落盘就会滚掉；每日净值也只有从现在开始攒才有时间加权收益率可算。
@@ -1606,6 +1613,7 @@ const server = createServer(async (req, res) => {
   if (await handlePortfolioBetaRoute(url, req, res)) return;
   if (await handleQqqSpyRoute(url, req, res)) return;
   if (await handleShameWallRoute(url, req, res)) return;
+  if (await handleNetWorthRoute(url, req, res)) return;
   if (await handlePanicRoute(url, req, res)) return;
   if (await handleOvernightQuotesRoute(url, req, res)) return;
   if (await handleDataSourcesRoute(url, req, res)) return;

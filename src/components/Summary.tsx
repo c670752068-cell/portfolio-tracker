@@ -6,6 +6,7 @@ import { Line, LineChart, ResponsiveContainer } from 'recharts';
 import type { ValuePoint } from '../valueHistory';
 import type { OneTapRefreshState } from '../oneTapRefresh';
 import { CountUpText } from './CountUpText';
+import { equivalentExposureUsd } from '../netWorth';
 
 interface SummaryProps {
   metrics: PortfolioMetrics;
@@ -58,15 +59,7 @@ export function Summary({ metrics, rates, displayCurrency, valueHistory, dayChan
     ? trendEnd.totalValueUsd / trendStart.totalValueUsd - 1
     : 0;
   const trendClass = trendPct > 0 ? 'text-gain' : trendPct < 0 ? 'text-loss' : 'text-ink-secondary';
-  const serverOptionItems = analysisSnapshot?.option_exposure?.items ?? [];
-  const hasServerOptionExposure = serverOptionItems.length > 0;
-  const serverOptionDeltaExposure = analysisSnapshot?.option_exposure?.delta_exposure_usd;
-  const displayedOptionDeltaExposure = hasServerOptionExposure && Number.isFinite(serverOptionDeltaExposure)
-    ? Math.abs(serverOptionDeltaExposure ?? 0)
-    : metrics.optionDeltaExposure;
-  const displayedEquivalentExposure = metrics.plainEquityExposure
-    + metrics.leveragedEtfExposure
-    + displayedOptionDeltaExposure;
+  const displayedEquivalentExposure = equivalentExposureUsd(metrics, analysisSnapshot);
   const displayedEquivalentExposurePct = metrics.totalValue > 0
     ? displayedEquivalentExposure / metrics.totalValue
     : 0;

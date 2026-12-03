@@ -1,6 +1,6 @@
 import type { DisplayCurrency, ExchangeRates } from './types';
 
-const symbols: Record<DisplayCurrency, string> = {
+export const DISPLAY_CURRENCY_SYMBOLS: Record<DisplayCurrency, string> = {
   USD: '$',
   CNY: '¥',
   HKD: 'HK$',
@@ -26,7 +26,7 @@ export function formatDisplayMoney(
   const converted = convertFromUsd(usdAmount, display, rates);
   const sign = converted < 0 ? '-' : '';
   const digits = display === 'JPY' ? 0 : 2;
-  return `${sign}${symbols[display]}${Math.abs(converted).toLocaleString('en-US', {
+  return `${sign}${DISPLAY_CURRENCY_SYMBOLS[display]}${Math.abs(converted).toLocaleString('en-US', {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   })}`;

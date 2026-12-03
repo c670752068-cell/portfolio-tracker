@@ -95,6 +95,10 @@ export function getServerShameWallUrl(): string {
   return apiUrl('/api/portfolio/shame-wall');
 }
 
+export function getServerNetWorthUrl(): string {
+  return apiUrl('/api/portfolio/net-worth');
+}
+
 export function getServerDecisionLogUrl(): string {
   return apiUrl('/api/portfolio/decision-log');
 }

@@ -26,6 +26,7 @@ import { Summary } from './components/Summary';
 import { ThemeControl } from './components/ThemeControl';
 import { ValuationPanel, MarketIndicators } from './components/ValuationPanel';
 import { SectorRotation } from './components/SectorRotation';
+import { NetWorthPage } from './components/NetWorthPage';
 import { JournalPage } from './components/JournalPage';
 import { usePanicDrop } from './panicDrop';
 import { capSignalsFrom, positionBadge, positionGuard } from './positionGuard';
@@ -56,7 +57,7 @@ import type { AppSettings, CashPosition, DisplayCurrency, ExchangeRates, Holding
 import { loadValueHistory, recordDailyValue, saveValueHistory, type ValuePoint } from './valueHistory';
 import './App.css';
 
-type Tab = 'dashboard' | 'rotation' | 'valuation' | 'calculator' | 'journal' | 'settings';
+type Tab = 'dashboard' | 'rotation' | 'valuation' | 'calculator' | 'journal' | 'networth' | 'settings';
 type QuoteRefreshReason = 'manual' | 'daily' | 'session';
 
 const DAILY_QUOTE_SYNC_KEY = 'portfolio-tracker:daily-quote-sync-key-v1';
@@ -611,7 +612,7 @@ export default function App() {
   }
 
   // 「卖出」「设置」两个页先隐藏（2026-11-21 用户要求：只留总览、板块轮动、决策、日志），代码保留
-  const tabIndex = ['dashboard', 'rotation', 'valuation', 'journal'].indexOf(tab);
+  const tabIndex = ['dashboard', 'rotation', 'valuation', 'journal', 'networth'].indexOf(tab);
   const headerSyncBusy = quoteStatus.loading
     || quantStatus.loading
     || quantAnalysisStatus.loading
@@ -690,17 +691,18 @@ export default function App() {
         <div className="flex w-full items-center gap-2 xl:w-auto">
           <NotificationCenter snapshot={quantAnalysis} />
           <nav
-            className="relative grid w-full grid-cols-4 rounded-xl bg-surface-raised/80 p-0.5 text-[11px] shadow-sm ring-1 ring-neutral/20 backdrop-blur-xl sm:rounded-2xl sm:p-1 sm:text-sm xl:w-[26rem]"
+            className="relative grid w-full grid-cols-5 rounded-xl bg-surface-raised/80 p-0.5 text-[11px] shadow-sm ring-1 ring-neutral/20 backdrop-blur-xl sm:rounded-2xl sm:p-1 sm:text-sm xl:w-[32rem]"
           >
             <span
               aria-hidden="true"
-              className="tab-pill absolute bottom-0.5 left-0.5 top-0.5 w-[calc((100%_-_0.25rem)/4)] rounded-[0.65rem] bg-buy shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] sm:bottom-1 sm:left-1 sm:top-1 sm:w-[calc((100%_-_0.5rem)/4)] sm:rounded-xl"
+              className="tab-pill absolute bottom-0.5 left-0.5 top-0.5 w-[calc((100%_-_0.25rem)/5)] rounded-[0.65rem] bg-buy shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] sm:bottom-1 sm:left-1 sm:top-1 sm:w-[calc((100%_-_0.5rem)/5)] sm:rounded-xl"
               style={{ transform: `translateX(${Math.max(tabIndex, 0) * 100}%)`, opacity: tabIndex < 0 ? 0 : 1 }}
             />
             <TabBtn label="总览" active={tab === 'dashboard'} onClick={() => changeTab('dashboard')} />
             <TabBtn label="板块轮动" active={tab === 'rotation'} onClick={() => changeTab('rotation')} />
             <TabBtn label="决策" active={tab === 'valuation'} onClick={() => changeTab('valuation')} />
             <TabBtn label="日志" active={tab === 'journal'} onClick={() => changeTab('journal')} />
+            <TabBtn label="资产总值" active={tab === 'networth'} onClick={() => changeTab('networth')} />
           </nav>
         </div>
       </header>
@@ -808,6 +810,9 @@ export default function App() {
 
       {tab === 'journal' && privateDataState === 'ready' && (
         <JournalPage displayCurrency={settings.displayCurrency} rates={rates} snapshot={quantAnalysis} metrics={metrics} panicDrop={panicDrop} />
+      )}
+      {tab === 'networth' && privateDataState === 'ready' && (
+        <NetWorthPage metrics={metrics} rates={rates} displayCurrency={settings.displayCurrency} snapshot={quantAnalysis} />
       )}
       {tab === 'settings' && (
         <section className="space-y-4">
