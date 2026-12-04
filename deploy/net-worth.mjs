@@ -13,7 +13,7 @@ export const ASSET_CATEGORIES = ['cash', 'gold', 'property', 'vehicle', 'investm
 export const LIABILITY_CATEGORIES = ['mortgage', 'car_loan', 'consumer', 'other_debt'];
 export const NET_WORTH_CURRENCIES = ['USD', 'CNY', 'HKD'];
 export const TARGET_KEYS = ['stock', 'cash', 'gold', 'other'];
-export const DEFAULT_TARGETS = { stock: 60, cash: 25, gold: 10, other: 5 };
+export const DEFAULT_TARGETS = { stock: 60, cash: 30, gold: 10, other: 0 };
 
 function record(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};

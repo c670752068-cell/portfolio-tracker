@@ -209,6 +209,7 @@ export function NetWorthPage({ metrics, rates, displayCurrency, snapshot }: {
   return (
     <section className="space-y-3 md:space-y-5">
       <HealthHero analysis={analysis} money={money} signedMoney={signedMoney} />
+      <DiagnosisCard analysis={analysis} />
       <Findings analysis={analysis} />
       <div className="grid gap-3 md:grid-cols-2 md:gap-5">
         <AllocationCard analysis={analysis} money={money} />
@@ -244,6 +245,7 @@ function HealthHero({ analysis, money, signedMoney }: { analysis: NetWorthAnalys
             <span>总负债 <b className="text-ink-primary">{money(analysis.totalLiabilitiesUsd)}</b></span>
             <span>负债率 <b className="text-ink-primary">{(analysis.debtRatio * 100).toFixed(0)}%</b></span>
             <span>资产杠杆 <b className="text-ink-primary">{analysis.assetLeverage == null ? '—' : `${analysis.assetLeverage.toFixed(2)} 倍`}</b></span>
+            <span>生活备用金 <b className="text-ink-primary">{analysis.runwayMonths == null ? '—' : `${analysis.runwayMonths.toFixed(1)} 个月`}</b></span>
           </div>
         </div>
         <div className="text-right">
@@ -261,10 +263,31 @@ function HealthHero({ analysis, money, signedMoney }: { analysis: NetWorthAnalys
   );
 }
 
+function DiagnosisCard({ analysis }: { analysis: NetWorthAnalysis }) {
+  const { diagnosis } = analysis;
+  return (
+    <div className="elev-2 rounded-2xl border-2 border-buy/40 bg-surface-raised p-3 md:p-5">
+      <h2 className="text-sm font-semibold text-buy md:text-base">综合判断</h2>
+      <p className="mt-1.5 text-[14px] font-medium leading-relaxed text-ink-primary md:text-[15px]">{diagnosis.headline}</p>
+      {diagnosis.steps.length > 0 && (
+        <ol className="mt-3 space-y-1.5">
+          {diagnosis.steps.map((step, index) => (
+            <li key={step} className="flex gap-2 text-[13px] leading-relaxed">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-buy text-[11px] font-bold text-white">{index + 1}</span>
+              <span>{step}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      <p className="mt-2 text-[11px] text-ink-muted">按顺序做：前面的没做完，后面的先不做。</p>
+    </div>
+  );
+}
+
 function Findings({ analysis }: { analysis: NetWorthAnalysis }) {
   return (
     <div className="elev-2 rounded-2xl border border-neutral/40 bg-surface-raised p-3 md:p-5">
-      <h2 className="text-sm font-semibold md:text-base">体检结论（先看红色和橙色）</h2>
+      <h2 className="text-sm font-semibold md:text-base">逐项体检（先看红色和橙色）</h2>
       <div className="mt-3 space-y-2">
         {analysis.findings.map((finding) => {
           const style = LEVEL_STYLE[finding.level];
@@ -290,14 +313,14 @@ function AllocationCard({ analysis, money }: { analysis: NetWorthAnalysis; money
   return (
     <div className="elev-2 rounded-2xl border border-neutral/40 bg-surface-raised p-3 md:p-5">
       <h2 className="text-sm font-semibold md:text-base">可投资资产配置 vs 目标</h2>
-      <p className="mt-0.5 text-[11px] text-ink-muted">不含自住房和车，共 {money(analysis.investableUsd)}；竖线是目标</p>
+      <p className="mt-0.5 text-[11px] text-ink-muted">不含自住房和车，共 {money(analysis.investableUsd)}；竖线是目标。股票按实际暴露算（3 倍 ETF 算 3 倍、期权按 Delta），所以加起来会超过 100%——超出的部分就是杠杆。</p>
       <div className="mt-3 space-y-3">
-        {analysis.allocation.map((row) => {
+        {analysis.allocation.filter((row) => row.key !== 'other' || row.usd > 0 || row.targetPct > 0).map((row) => {
           const off = Math.abs(row.driftPp) >= NET_WORTH_RULES.rebalancePp;
           return (
             <div key={row.key}>
               <div className="flex items-baseline justify-between text-xs tabular-nums">
-                <span className="font-medium">{TARGET_LABELS[row.key]} <span className="text-ink-secondary">{money(row.usd)}</span></span>
+                <span className="font-medium">{row.key === 'stock' ? '股票（实际暴露）' : TARGET_LABELS[row.key]} <span className="text-ink-secondary">{money(row.usd)}</span></span>
                 <span className={off ? 'font-semibold text-trim' : 'text-ink-secondary'}>
                   {(row.pct * 100).toFixed(0)}% / 目标 {row.targetPct}%
                   {off && `（${row.moveUsd > 0 ? '多' : '少'} ${money(row.moveUsd)}）`}
@@ -307,6 +330,12 @@ function AllocationCard({ analysis, money }: { analysis: NetWorthAnalysis; money
                 <div className={`h-full rounded-full ${off ? 'bg-trim' : 'bg-buy'}`} style={{ width: `${Math.min(100, row.pct * 100)}%` }} />
                 <div className="absolute -top-0.5 h-3.5 w-0.5 bg-ink-primary" style={{ left: `${Math.min(100, row.targetPct)}%` }} />
               </div>
+              {row.key === 'stock' && (
+                <div className="mt-0.5 text-[11px] text-ink-muted">市值 {money(analysis.brokerage.stockMarketUsd)}，其中 3 倍 ETF {money(analysis.brokerage.leveragedEtfUsd)}、期权 {money(analysis.brokerage.optionUsd)}</div>
+              )}
+              {row.key === 'cash' && (
+                <div className="mt-0.5 text-[11px] text-ink-muted">生活备用金 {money(analysis.personalCashUsd)} + 股票账户现金和 SGOV {money(analysis.brokerCashUsd)}</div>
+              )}
             </div>
           );
         })}
@@ -335,7 +364,7 @@ function StressCard({ analysis, money, signedMoney }: { analysis: NetWorthAnalys
         <div className="flex justify-between text-ink-secondary"><span>净资产回撤</span><span>−{(stress.lossPct * 100).toFixed(0)}%</span></div>
         <div className="flex justify-between text-ink-secondary"><span>负债率变成</span><span>{(stress.debtRatioAfter * 100).toFixed(0)}%</span></div>
         {analysis.runwayMonths != null && (
-          <div className="flex justify-between text-ink-secondary"><span>现金仍能撑</span><span>{analysis.runwayMonths.toFixed(1)} 个月（现金不受股市影响）</span></div>
+          <div className="flex justify-between text-ink-secondary"><span>生活备用金仍能撑</span><span>{analysis.runwayMonths.toFixed(1)} 个月（不受股市影响）</span></div>
         )}
       </div>
     </div>
@@ -381,10 +410,10 @@ function Editor({
       </div>
 
       <div className="mt-3 rounded-xl bg-surface-base/60 p-2.5 text-xs text-ink-secondary">
-        股票账户（自动）：{money(analysis.brokerage.totalUsd)} · 其中现金和 SGOV {money(analysis.brokerage.liquidityUsd)} · 3 倍 ETF {money(analysis.brokerage.leveragedEtfUsd)} · 期权 {money(analysis.brokerage.optionUsd)}
+        股票账户（自动）：{money(analysis.brokerage.totalUsd)} · 其中现金和 SGOV {money(analysis.brokerage.liquidityUsd)}（投资弹药，不算生活备用金） · 3 倍 ETF {money(analysis.brokerage.leveragedEtfUsd)} · 期权 {money(analysis.brokerage.optionUsd)}
       </div>
 
-      <h3 className="mt-4 text-xs font-semibold text-ink-secondary">资产</h3>
+      <h3 className="mt-4 text-xs font-semibold text-ink-secondary">资产 <span className="font-normal text-ink-muted">（「现金 / 存款」只填生活用的钱：银行、余额宝等；股票账户里的 SGOV 已自动算，不用填）</span></h3>
       <div className="mt-1.5 space-y-2">
         {assets.map((item) => (
           <ItemRow key={item.id} item={item} staleDays={staleDays.get(item.id) ?? null} onUpdate={onUpdate} onRemove={onRemove} />
