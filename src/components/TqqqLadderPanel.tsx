@@ -1,5 +1,7 @@
 // TQQQ 分档与仓位（2026-11-22 按 ChatGPT 设计稿重做，取代原来的 TqqqGateBanner）。
 // 四块：买入状态 → 当前总仓位 → 市场位置（SPY / VIX 刻度尺 + 五档）→ 情景亏损。字少、数字大、规则收进 ⓘ。
+import type { PositionBreakdown } from '../positionBreakdown';
+import { BreakdownBar, BreakdownList } from './PositionBreakdownView';
 import { useState, type ReactNode } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
 import { regimeScenario, type Regime } from '../regimeScenarios';
@@ -78,8 +80,10 @@ function Ruler({ ticks, segments, marker, label }: { ticks: RulerTick[]; segment
   );
 }
 
-export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull', onRegimeChange }: {
+export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull', onRegimeChange, breakdown = null }: {
   model: LadderModel;
+  /** 当前总仓位拆开看（期权 → 3 倍 → 2 倍 → 正股 → 现金） */
+  breakdown?: PositionBreakdown | null;
   displayCurrency: DisplayCurrency;
   rates: ExchangeRates;
   regime?: Regime;
@@ -93,6 +97,7 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
     return <section data-tqqq-ladder="loading" className={`${card} text-sm text-ink-muted`}>TQQQ 分档读取中…（读到之前按不能买处理）</section>;
   }
   const { position, beta, market } = model;
+  const tierTqqqCap = model.tier !== null ? model.tiers.find((t) => t.tier === model.tier)?.tqqqCapPct ?? null : null;
   // 实时读数（和日志同源）算出来的档位和收盘确认的不一样
   const liveDiffers = market !== null && market.liveLabel !== null && market.liveTier !== market.closeTier;
   const tierColor = TIER_COLORS[Math.max(0, Math.min(4, model.tier ?? 0))];
@@ -175,6 +180,7 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
                   </strong>
                 </div>
               </div>
+              {breakdown ? <BreakdownBar breakdown={breakdown} capPct={position.capPct} /> : (
               <div className="relative mt-3.5 h-3 rounded-full bg-neutral/30" role="img" aria-label={`总仓位 ${position.pct.toFixed(1)}%，上限 ${position.capPct}%`}>
                 <span
                   className={`absolute inset-y-0 left-0 bg-gradient-to-r from-buy/60 to-buy ${position.over ? 'rounded-l-full' : 'rounded-full'}`}
@@ -185,6 +191,7 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
                 )}
                 <span className="absolute -inset-y-1 w-0.5 -translate-x-1/2 rounded bg-ink-primary ring-2 ring-surface-raised" style={{ left: `${position.capPct}%` }} />
               </div>
+              )}
               <div className="relative mt-1.5 flex justify-between text-[10px] text-ink-muted">
                 <span>0%</span>
                 <strong className="absolute -translate-x-1/2 font-semibold text-ink-primary" style={{ left: `${position.capPct}%` }}>{position.capPct}% 上限</strong>
@@ -209,6 +216,22 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             <span>QQQM <b className="text-ink-primary">{position.qqqmPct.toFixed(1)}%</b></span>
             <span>期权成本 <b className={position.optionOver ? 'text-loss' : 'text-ink-primary'}>{position.optionCostPct.toFixed(1)}% / {position.optionCapPct.toFixed(0)}%</b></span>
           </div>
+          {breakdown && (
+            <BreakdownList
+              breakdown={breakdown}
+              money={money}
+              limits={{
+                option: {
+                  text: `期权按成本占本金 ${position.optionCostPct.toFixed(1)}% / 上限 ${position.optionCapPct.toFixed(0)}%${position.optionOver ? `——超了 ${money(position.optionOverValue)}，一张都不能再买` : ''}`,
+                  over: position.optionOver,
+                },
+                ...(tierTqqqCap !== null ? { lev3: {
+                  text: `TQQQ 按成本占本金 ${position.tqqqPct.toFixed(1)}% / ${model.tierName || '本档'}上限 ${tierTqqqCap}%${position.tqqqPct > tierTqqqCap ? '——超了，这一档本来一股都不该有' : ''}`,
+                  over: position.tqqqPct > tierTqqqCap,
+                } } : {}),
+              }}
+            />
+          )}
         </div>
       )}
 

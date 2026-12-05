@@ -316,7 +316,9 @@ function AllocationCard({ analysis, money }: { analysis: NetWorthAnalysis; money
       <p className="mt-0.5 text-[11px] text-ink-muted">不含自住房和车，共 {money(analysis.investableUsd)}；竖线是目标。股票按实际暴露算（3 倍 ETF 算 3 倍、期权按 Delta），所以加起来会超过 100%——超出的部分就是杠杆。</p>
       <div className="mt-3 space-y-3">
         {analysis.allocation.filter((row) => row.key !== 'other' || row.usd > 0 || row.targetPct > 0).map((row) => {
-          const off = Math.abs(row.driftPp) >= NET_WORTH_RULES.rebalancePp;
+          // 一项「其他投资」都没有时只是没填，不算偏离，也不催着去买
+          const empty = row.key === 'other' && !(row.usd > 0);
+          const off = !empty && Math.abs(row.driftPp) >= NET_WORTH_RULES.rebalancePp;
           return (
             <div key={row.key}>
               <div className="flex items-baseline justify-between text-xs tabular-nums">
@@ -332,6 +334,9 @@ function AllocationCard({ analysis, money }: { analysis: NetWorthAnalysis; money
               </div>
               {row.key === 'stock' && (
                 <div className="mt-0.5 text-[11px] text-ink-muted">市值 {money(analysis.brokerage.stockMarketUsd)}，其中 3 倍 ETF {money(analysis.brokerage.leveragedEtfUsd)}、期权 {money(analysis.brokerage.optionUsd)}</div>
+              )}
+              {empty && (
+                <div className="mt-0.5 text-[11px] text-ink-muted">还没有其他投资，这一项先不算偏离；不用为了凑目标去买</div>
               )}
               {row.key === 'cash' && (
                 <div className="mt-0.5 text-[11px] text-ink-muted">生活备用金 {money(analysis.personalCashUsd)} + 股票账户现金和 SGOV {money(analysis.brokerCashUsd)}</div>

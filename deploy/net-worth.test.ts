@@ -44,10 +44,10 @@ describe('资产总值接口', () => {
   async function setup() {
     const root = await mkdtemp(join(tmpdir(), 'net-worth-'));
     roots.push(root);
-    const sent: { status: number; body: any }[] = [];
+    const sent: { status: number; body: { netWorth?: { revision?: number } } }[] = [];
     const handle = createNetWorthRoute({
       root,
-      sendJson: (_res: unknown, status: number, body: unknown) => { sent.push({ status, body }); },
+      sendJson: (_res: unknown, status: number, body: unknown) => { sent.push({ status, body: body as { netWorth?: { revision?: number } } }); },
       readBody: async (req: { body: string }) => Buffer.from(req.body),
       now: () => new Date('2026-12-03T00:00:00Z'),
     });
@@ -63,7 +63,7 @@ describe('资产总值接口', () => {
   it('GET 空表，PUT 带对版本号才写盘', async () => {
     const { root, sent, handle, request } = await setup();
     await handle(url, request('GET'), {});
-    expect(sent[0].body.netWorth.revision).toBe(0);
+    expect(sent[0].body.netWorth?.revision).toBe(0);
     await handle(url, request('PUT', JSON.stringify({ revision: 0, items: [validItem] })), {});
     expect(sent[1].status).toBe(200);
     expect(JSON.parse(await readFile(join(root, NET_WORTH_FILE), 'utf8')).items).toHaveLength(1);

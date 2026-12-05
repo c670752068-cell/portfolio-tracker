@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TqqqLadderPanel } from './components/TqqqLadderPanel';
+import { ShameRails } from './components/ShameRails';
 import { QqqSpyGapOverview } from './components/QqqSpyGap';
 import { buildLadderModel } from './tqqqLadderModel';
+import { positionBreakdown } from './positionBreakdown';
 import { buildSellWatch, useChannelAlerts } from './sellWatch';
 import { heldTechnicalSymbols, technicalSymbolName } from './technicalSymbols';
 import { cnnScoreFrom } from './marketStatusBar';
@@ -511,6 +513,7 @@ export default function App() {
     gate: tqqqGate, metrics, guard: capGuard, beta: portfolioBeta, limits: tqqqLimitState,
     tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear', sellWatch, live: liveIndex,
   }), [tqqqGate, metrics, capGuard, portfolioBeta, tqqqLimitState, betaStats, regime, sellWatch, liveIndex]);
+  const positionBreakdownView = useMemo(() => positionBreakdown(metrics), [metrics]);
   const tqqqLimitText = useMemo(
     () => tqqqLimitNote(tqqqLimitState, (value) => formatDisplayMoney(value, settings.displayCurrency, rates)),
     [tqqqLimitState, settings.displayCurrency, rates],
@@ -647,6 +650,9 @@ export default function App() {
   return (
     <div className={`portfolio-app ${tab === 'valuation' || tab === 'rotation' ? 'is-research-view' : ''} mx-auto min-h-full ${tab === 'valuation' || tab === 'rotation' ? 'max-w-[1760px]' : 'max-w-6xl'} px-2.5 py-1.5 sm:px-6 sm:py-5 md:py-8`}>
       <div aria-hidden="true" className="ambient-glow" />
+      {tab !== 'valuation' && tab !== 'rotation' && (
+        <ShameRails metrics={metrics} model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates} />
+      )}
       <header className="portfolio-header elev-2 sticky top-0 z-40 -mx-2.5 mb-2 flex flex-col gap-1.5 border-b border-neutral/20 bg-surface-base/80 px-2.5 py-1.5 backdrop-blur-xl sm:-mx-6 sm:mb-6 sm:gap-3 sm:px-6 sm:py-3 xl:flex-row xl:items-center xl:justify-between">
         <div className="flex items-start justify-between gap-3 xl:contents">
           <div className="min-w-0">
@@ -720,7 +726,7 @@ export default function App() {
           <MarketIndicators snapshot={quantAnalysis} positionBadge={capBadge} />
           {/* TQQQ 分档放在 VIX 卡片下面（用户 2026-11-21 要求，不置顶） */}
           <TqqqLadderPanel
-            model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates}
+            model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates} breakdown={positionBreakdownView}
             regime={regime} onRegimeChange={changeRegime}
           />
           {/* QQQ vs SPY 年涨幅差（用户 2026-11-23 要求）：超涨提醒减 QQQ / TQQQ / 科技股 */}
