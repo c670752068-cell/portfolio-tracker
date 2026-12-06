@@ -50,10 +50,10 @@ export type RunState = 'hot' | 'beaten' | 'normal';
 
 /** 回测：财报（次日 = 财报日收盘 → 下一个交易日收盘；1 个月 = 21 个交易日） */
 export const EARNINGS_BACKTEST: Record<RunState | 'all', { n: number; nextDay: number; bigDropOdds: number; month1: number; downOdds: number; midDrop: number }> = {
-  all: { n: 500, nextDay: -0.8, bigDropOdds: 25, month1: 0.6, downOdds: 49, midDrop: -6.3 },
-  hot: { n: 47, nextDay: 0.3, bigDropOdds: 23, month1: 5.3, downOdds: 40, midDrop: -5.4 },
-  beaten: { n: 163, nextDay: -0.9, bigDropOdds: 30, month1: -0.6, downOdds: 53, midDrop: -7.2 },
-  normal: { n: 290, nextDay: -1.1, bigDropOdds: 23, month1: 0.6, downOdds: 48, midDrop: -5.7 },
+  all: { n: 500, nextDay: -1.0, bigDropOdds: 27, month1: 0.1, downOdds: 50, midDrop: -6.3 },
+  hot: { n: 46, nextDay: 0.3, bigDropOdds: 24, month1: 5.0, downOdds: 41, midDrop: -5.6 },
+  beaten: { n: 167, nextDay: -1.3, bigDropOdds: 32, month1: -1.0, downOdds: 54, midDrop: -7.2 },
+  normal: { n: 287, nextDay: -1.1, bigDropOdds: 24, month1: 0.6, downOdds: 49, midDrop: -5.8 },
 };
 
 /** 回测：议息会议后 1 个月纳指（会前一天收盘 → 22 个交易日后）。基准挪一天「涨上来了」那组就从 −0.7% 变 +0.1%，基本是噪音 */

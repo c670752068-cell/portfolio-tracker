@@ -89,7 +89,7 @@ export function parseFomcCalendar(html) {
 
 /**
  * SEC 提交记录 → 财报日（8-K 里带 2.02「经营业绩」的提交日，通常就是发财报当天）。
- * 同一季偶尔会补一份 2.02，离上一份不到 45 天的算同一次。
+ * 45 天内的几份算同一季、取最后一份：特斯拉季初发交付量也走 2.02，真财报在半个多月后。
  */
 export function parseEarningsFilings(submissions, { keep = 12 } = {}) {
   const recent = submissions?.filings?.recent;
@@ -101,8 +101,8 @@ export function parseEarningsFilings(submissions, { keep = 12 } = {}) {
   const out = [];
   for (const date of dates) {
     const last = out[out.length - 1];
-    if (last && Date.parse(date) - Date.parse(last) < 45 * DAY_MS) continue;
-    out.push(date);
+    if (last && Date.parse(date) - Date.parse(last) < 45 * DAY_MS) out[out.length - 1] = date;
+    else out.push(date);
   }
   return out.slice(-keep);
 }

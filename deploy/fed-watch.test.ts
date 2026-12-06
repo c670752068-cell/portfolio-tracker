@@ -160,7 +160,7 @@ describe('美联储数据解析', () => {
   });
 });
 
-// 假的 SEC 提交记录：两次财报（第二次后面 10 天补了一份 2.02，算同一次）+ 一份不相干的 8-K
+// 假的 SEC 提交记录：两季（第二季先有一份 2.02、10 天后才是财报，取后一份）+ 一份不相干的 8-K
 function fakeSubmissions() {
   return { filings: { recent: {
     form: ['8-K', '8-K', '10-Q', '8-K', '8-K'],
@@ -178,8 +178,8 @@ function fakeChart() {
 }
 
 describe('财报日和日收盘', () => {
-  it('只认 8-K 的 2.02，45 天内补的算同一次', () => {
-    expect(parseEarningsFilings(fakeSubmissions())).toEqual(['2026-06-03', '2026-09-02']);
+  it('只认 8-K 的 2.02，45 天内的算同一季、取最后一份', () => {
+    expect(parseEarningsFilings(fakeSubmissions())).toEqual(['2026-06-03', '2026-09-12']);
     expect(parseEarningsFilings(null)).toEqual([]);
   });
   it('用复权收盘，空值跳过', () => {
