@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildFedView, expectationView, fedLadderNote, inflationBreakdown, marketPricing, oilBaseEffect, rateHistory, recessionCheck, valueAt,
-  type FedWatchData, type FredSeries,
+  beijingTime, buildFedView, expectationView, fedLadderNote, fomcReleaseAt, inflationBreakdown, marketPricing, meetingReaction, meetingsAround,
+  oilBaseEffect, rateHistory, recessionCheck, regimeHistory, regimeOutcome, regimeText, valueAt,
+  type FedWatchData, type FredSeries, type RegimePoint,
 } from './fedWatch';
 
 // 全部是假数据
@@ -189,5 +190,88 @@ describe('提前看：押注怎么变 + 见顶风险', () => {
     expect(fedLadderNote('neutral', 0, true)?.level).toBe('top');
     expect(fedLadderNote('strong', 1, true)?.text).toContain('正股考虑减仓或清仓');
     expect(fedLadderNote('neutral', 2, true)?.level).toBe('panic');
+  });
+});
+
+describe('一句话结论：风险还是机会', () => {
+  /** 每天一行：6 个月押注 + 纳指；纳指从 100 起按给的值 */
+  function regimeData(points: { e6: number; ndx: number }[]): FedWatchData {
+    const dates = days(points.length, '2026-01-01');
+    return {
+      fetchedAt: '', errors: [],
+      series: { NASDAQ100: dates.map((date, i) => [date, points[i].ndx]) },
+      mpt: { latest: null, weekAgo: null, monthAgo: null, history: dates.map((date, i) => ({ date, midBp: 387.5, e3: null, e6: points[i].e6, e12: null })) },
+    };
+  }
+  const run = (n: number, e6: (i: number) => number, ndx: (i: number) => number) => Array.from({ length: n }, (_, i) => ({ e6: e6(i), ndx: ndx(i) }));
+
+  it('押加息 + 两个月涨 ≥ 5% + 在高位 → 风险，标「不太对」', () => {
+    const points = regimeHistory(regimeData(run(60, () => 50, (i) => 100 + i * 0.2)));
+    const last = points.at(-1);
+    expect(last?.level).toBe('risk');
+    expect(last?.market).toBe('up');
+    expect(regimeText(last as RegimePoint)).toMatchObject({ divergence: true });
+    expect(regimeText(last as RegimePoint).title).toContain('不太对');
+  });
+
+  it('押降息 + 两个月跌 ≥ 5% → 机会，标「不太对」；没押加息只是跌也是机会', () => {
+    const dovish = regimeHistory(regimeData(run(60, () => -40, (i) => 100 - i * 0.2))).at(-1) as RegimePoint;
+    expect(dovish.level).toBe('opportunity');
+    expect(regimeText(dovish).divergence).toBe(true);
+    const flat = regimeHistory(regimeData(run(60, () => 0, (i) => 100 - i * 0.2))).at(-1) as RegimePoint;
+    expect(flat.level).toBe('opportunity');
+    expect(regimeText(flat).divergence).toBe(false);
+  });
+
+  it('押加息 + 在跌 → 中性（跌得有原因，等恐慌档）；离高点超过 8% 不再喊风险', () => {
+    const falling = regimeHistory(regimeData(run(60, () => 60, (i) => 100 - i * 0.2))).at(-1) as RegimePoint;
+    expect(falling.level).toBe('neutral');
+    expect(regimeText(falling).title).toContain('消化加息');
+    // 先从 100 跌到 85，再横着：两个月涨跌不到 5%，但离高点 −15%
+    const deep = regimeHistory(regimeData(run(120, () => 60, (i) => (i < 40 ? 100 - i * 0.375 : 85)))).at(-1) as RegimePoint;
+    expect(deep.market).toBe('flat');
+    expect(deep.level).toBe('neutral');
+  });
+
+  it('风险 / 机会出现后至少保持 10 个交易日，中性可以马上变', () => {
+    // 第 42 天起能算（风险），第 46 天押注突然归零：风险才亮了 4 天，要撑到满 10 天再变中性
+    const points = regimeHistory(regimeData(run(80, (i) => (i < 46 ? 50 : 0), (i) => 100 + i * 0.2)));
+    expect(points[0].level).toBe('risk');
+    expect(points[4].rawLevel).toBe('neutral');
+    expect(points[4].level).toBe('risk');
+    expect(points[9].level).toBe('risk');
+    expect(points[10].level).toBe('neutral');
+  });
+
+  it('回看某天：之后 1 / 3 个月纳指走了多少', () => {
+    const points = regimeHistory(regimeData(run(150, () => 0, (i) => 100 + i)));
+    const outcome = regimeOutcome(points, points[0].date);
+    expect(outcome.month1).toBeCloseTo(((points[21].ndx as number) / (points[0].ndx as number) - 1) * 100);
+    expect(outcome.worstDrop).toBeCloseTo(0);
+    expect(regimeOutcome(points, points.at(-1)?.date as string).month3).toBeNull();
+  });
+});
+
+describe('议息会议', () => {
+  const fomc = [
+    { start: '2026-10-27', end: '2026-10-28', sep: false },
+    { start: '2026-12-08', end: '2026-12-09', sep: true },
+  ];
+
+  it('下一次 / 上一次会议；北京时间（冬令时美东 14:00 = 北京次日 03:00，夏令时 02:00）', () => {
+    expect(meetingsAround(fomc, '2026-12-06')).toEqual({ next: fomc[1], last: fomc[0] });
+    expect(meetingsAround(fomc, '2026-12-09').next).toEqual(fomc[1]);
+    expect(fomcReleaseAt('2026-12-09').toISOString()).toBe('2026-12-09T19:00:00.000Z');
+    expect(fomcReleaseAt('2026-07-29').toISOString()).toBe('2026-07-29T18:00:00.000Z');
+    expect(beijingTime(fomcReleaseAt('2026-12-09'))).toMatch(/^12 月 10 日 周四 03:00$/);
+  });
+
+  it('会后押注变了 ≥ 10bp 才算偏鹰 / 偏鸽；会后还没有新数据就不说', () => {
+    const history = [
+      { date: '2026-12-08', midBp: 387.5, e3: null, e6: 80, e12: null },
+      { date: '2026-12-10', midBp: 412.5, e3: null, e6: 65, e12: null },
+    ];
+    expect(meetingReaction(history, fomc[1])).toMatchObject({ before: 80, after: 65, read: 'dovish' });
+    expect(meetingReaction(history.slice(0, 1), fomc[1])).toBeNull();
   });
 });

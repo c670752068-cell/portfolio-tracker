@@ -1,11 +1,12 @@
-// 「美联储」tab：利率逆风灯、市场押注、2026 回放、降息类型、通胀拆解。规则在 src/fedWatch.ts。
-import { useMemo } from 'react';
+// 「美联储」tab：一句话结论（风险 / 机会 + 回看）、利率逆风灯、市场押注、2026 回放、降息类型、通胀拆解。规则在 src/fedWatch.ts。
+import { useMemo, useState } from 'react';
 import {
   CartesianGrid, Legend, Line, LineChart, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import {
-  EXPECTATION_BACKTEST, FED_BACKTEST, FED_RULES, RATE_LIGHT_META, type ExpectationShift, type ExpectationView, type FedLadderNote,
-  type FedView, type FedWatchData, type RateLight,
+  EXPECTATION_BACKTEST, FED_BACKTEST, FED_RULES, RATE_LIGHT_META, REGIME_BACKTEST, REGIME_RULES, beijingTime, fomcReleaseAt, meetingReaction,
+  meetingsAround, regimeHistory, regimeOutcome, regimeText,
+  type ExpectationShift, type ExpectationView, type FedLadderNote, type FedView, type FedWatchData, type RateLight, type RegimeLevel, type RegimePoint,
 } from '../fedWatch';
 
 const TONE_CLASS: Record<string, string> = {
@@ -77,6 +78,167 @@ function RateHero({ view, note }: { view: FedView; note: FedLadderNote | null })
           {note.text}
         </p>
       )}
+    </section>
+  );
+}
+
+const REGIME_META: Record<RegimeLevel, { label: string; icon: string; pill: string; border: string; bar: string }> = {
+  risk: { label: '风险', icon: '▲', pill: 'bg-loss text-white', border: 'rgb(var(--loss))', bar: 'bg-loss' },
+  opportunity: { label: '机会', icon: '▼', pill: 'bg-gain text-white', border: 'rgb(var(--gain))', bar: 'bg-gain' },
+  neutral: { label: '中性', icon: '●', pill: 'bg-neutral/60 text-ink-primary', border: 'rgb(var(--neutral))', bar: 'bg-neutral/50' },
+};
+const READ_TEXT = { hawkish: '偏鹰（押更多加息）', dovish: '偏鸽（押更少加息）', inline: '符合预期' } as const;
+const signed = (value: number | null, unit: string) => (value === null ? '—' : `${value >= 0 ? '+' : '−'}${Math.abs(value).toFixed(unit === 'bp' ? 0 : 1)}${unit}`);
+
+/** 美东今天（议息日按美东算） */
+function todayInNewYork(now: Date): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(now);
+}
+
+function MeetingLine({ data, now }: { data: FedWatchData; now: Date }) {
+  const { next, last } = meetingsAround(data.fomc, todayInNewYork(now));
+  if (!next && !last) return null;
+  const released = next ? fomcReleaseAt(next.end) <= now : false;
+  const reaction = meetingReaction(data.mpt?.history, released ? next : last);
+  const recent = released ? next : last && +now - +fomcReleaseAt(last.end) < 14 * 86_400_000 ? last : null;
+  return (
+    <div className="mt-3 rounded-xl bg-surface-overlay/60 px-3 py-2 text-xs text-ink-secondary" data-fed-meeting>
+      {next && !released && (
+        <p>
+          🏛 下次议息：<b className="text-ink-primary">北京时间 {beijingTime(fomcReleaseAt(next.end))}</b> 公布{next.sep ? '（带点阵图）' : ''}。
+          开完会不用盯直播：1–2 天内这里会根据市场押注的变化自动更新结论。
+        </p>
+      )}
+      {recent && (
+        <p className={next && !released ? 'mt-1' : ''}>
+          {released ? '🏛 刚开完会' : `🏛 上次会议（${recent.end.slice(5).replace('-', '/')}）`}：
+          {reaction
+            ? <>未来半年押注 {signed(reaction.before, 'bp')} → <b className="text-ink-primary">{signed(reaction.after, 'bp')}</b>，市场读成<b className={reaction.read === 'hawkish' ? 'text-loss' : reaction.read === 'dovish' ? 'text-gain' : 'text-ink-primary'}>{READ_TEXT[reaction.read]}</b>。</>
+            : '会后押注数据还没出来（通常晚 1–2 天），出来后自动更新。'}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function RegimeVerdict({ point, label }: { point: RegimePoint; label: string }) {
+  const meta = REGIME_META[point.level];
+  const text = regimeText(point);
+  const stats = REGIME_BACKTEST[point.level];
+  return (
+    <div data-regime={point.level}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-semibold text-ink-secondary">{label}</span>
+        <span className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-lg font-black ${meta.pill} ${text.divergence ? 'alert-pulse' : ''}`}>
+          <span aria-hidden="true">{meta.icon}</span>{meta.label}
+        </span>
+        {text.divergence && <span className="rounded-full bg-trim/15 px-2 py-0.5 text-[11px] font-bold text-trim">⚠ 押注和股价走反了</span>}
+      </div>
+      <p className="mt-2 text-base font-bold text-ink-primary md:text-lg">{text.title}</p>
+      <p className="mt-1 text-xs text-ink-secondary">{text.detail}</p>
+      {point.rawLevel !== point.level && (
+        <p className="mt-1 text-[11px] text-ink-muted">当天单看已经是「{REGIME_META[point.rawLevel].label}」，结论按规则至少保持 {REGIME_RULES.holdDays} 个交易日，不来回跳。</p>
+      )}
+      <p className="mt-2 rounded-xl bg-surface-overlay/70 px-3 py-2 text-sm font-semibold text-ink-primary">👉 {text.action}</p>
+      <p className="mt-2 text-[11px] text-ink-muted">
+        过去 3 年多同样是「{meta.label}」的日子，之后 3 个月纳指：中位数 <b className={stats.fwd3m < 0 ? 'text-loss' : 'text-gain'}>{signed(stats.fwd3m, '%')}</b>，
+        下跌的概率 <b>{stats.downOdds}%</b>，中途最大回撤中位数 <b className="text-loss">{stats.worstDrop.toFixed(1)}%</b>（所有日子：{signed(REGIME_BACKTEST.all.fwd3m, '%')}，{REGIME_BACKTEST.all.downOdds}% 下跌）。
+      </p>
+    </div>
+  );
+}
+
+/** 时间条：每天一格，红 = 风险、绿 = 机会、灰 = 中性；点一下回看那天 */
+function RegimeStrip({ points, selected, onSelect }: { points: RegimePoint[]; selected: string; onSelect: (date: string) => void }) {
+  // 每两个月标一次；离上一个标签太近（手机上会叠在一起）就不标
+  const marks = points
+    .map((point, i) => ({ point, at: i / points.length }))
+    .filter(({ point }, i) => i > 0 && point.date.slice(0, 7) !== points[i - 1].date.slice(0, 7) && Number(point.date.slice(5, 7)) % 2 === 0)
+    .filter((mark, i, all) => i === 0 ? mark.at > 0.04 : mark.at - all[i - 1].at > 0.1);
+  return (
+    <div>
+      <div className="flex h-7 w-full overflow-hidden rounded-md" role="list" aria-label="每天的结论">
+        {points.map((point) => (
+          <button
+            key={point.date}
+            type="button"
+            role="listitem"
+            title={`${point.date} ${REGIME_META[point.level].label}`}
+            aria-label={`${point.date} ${REGIME_META[point.level].label}`}
+            onClick={() => onSelect(point.date)}
+            className={`h-full min-w-0 flex-1 ${REGIME_META[point.level].bar} ${point.date === selected ? 'outline outline-2 -outline-offset-2 outline-ink-primary' : 'hover:opacity-70'}`}
+          />
+        ))}
+      </div>
+      <div className="relative mt-1 h-4 text-[10px] text-ink-muted">
+        {marks.map(({ point, at }) => (
+          <span key={point.date} className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: `${at * 100}%` }}>
+            {point.date.slice(2, 7).replace('-', '/')}
+          </span>
+        ))}
+      </div>
+      <p className="mt-1 flex flex-wrap gap-3 text-[11px] text-ink-secondary">
+        {(['risk', 'neutral', 'opportunity'] as const).map((level) => (
+          <span key={level} className="inline-flex items-center gap-1"><span className={`inline-block h-2.5 w-2.5 rounded-sm ${REGIME_META[level].bar}`} />{REGIME_META[level].label}</span>
+        ))}
+      </p>
+    </div>
+  );
+}
+
+function RegimeCard({ data }: { data: FedWatchData }) {
+  const points = useMemo(() => regimeHistory(data), [data]);
+  const [picked, setPicked] = useState<string | null>(null);
+  const now = useMemo(() => new Date(), []);
+  const current = points.at(-1);
+  if (!current) return null;
+  const since = (() => {
+    let i = points.length - 1;
+    while (i > 0 && points[i - 1].level === current.level) i -= 1;
+    return points[i].date;
+  })();
+  const pickedPoint = picked ? points.find((point) => point.date >= picked) ?? null : null;
+  const outcome = pickedPoint ? regimeOutcome(points, pickedPoint.date) : null;
+  return (
+    <section className="elev-2 rounded-2xl border-2 bg-surface-raised p-3 md:p-5" style={{ borderColor: REGIME_META[current.level].border }} data-fed-regime={current.level}>
+      <RegimeVerdict point={current} label={`现在（${current.date} 收盘，${since} 起）`} />
+      <p className="mt-3 border-l-2 border-neutral pl-2 text-xs font-semibold text-ink-secondary">
+        市场不一定照预期走。涨的时候别上头，跌的时候别慌——按规则做，别被每天的涨跌带着走。
+      </p>
+      <MeetingLine data={data} now={now} />
+      <div className="mt-4 border-t border-neutral/30 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-semibold">回看：那天系统会怎么说</p>
+          <label className="text-xs text-ink-secondary">
+            选日期{' '}
+            <input
+              type="date"
+              className="rounded border border-neutral/50 bg-surface-overlay px-1.5 py-0.5 text-ink-primary"
+              min={points[0].date}
+              max={current.date}
+              value={pickedPoint?.date ?? ''}
+              onChange={(event) => setPicked(event.target.value || null)}
+            />
+          </label>
+        </div>
+        <div className="mt-2"><RegimeStrip points={points} selected={pickedPoint?.date ?? ''} onSelect={setPicked} /></div>
+        {pickedPoint && outcome && (
+          <div className="mt-3 rounded-xl border border-neutral/40 p-3" data-regime-picked={pickedPoint.date}>
+            <RegimeVerdict point={pickedPoint} label={`${pickedPoint.date} 那天`} />
+            <p className="mt-2 text-xs text-ink-secondary">
+              之后纳指实际：1 个月 <b className={(outcome.month1 ?? 0) < 0 ? 'text-loss' : 'text-gain'}>{signed(outcome.month1, '%')}</b>，
+              3 个月 <b className={(outcome.month3 ?? 0) < 0 ? 'text-loss' : 'text-gain'}>{signed(outcome.month3, '%')}</b>，
+              3 个月内最大回撤 <b className="text-loss">{signed(outcome.worstDrop, '%')}</b>
+              {outcome.month3 === null ? '（还没过完 3 个月）' : ''}
+            </p>
+          </div>
+        )}
+        <p className="mt-2 text-[11px] text-ink-muted">
+          规则：未来半年押加息 ≥ {REGIME_RULES.e6Bp}bp（至少一次）、纳指两个月没跌超 {REGIME_RULES.marketPct}%、离一年高点不到 {REGIME_RULES.riskMaxFromHighPct}% → 风险；
+          纳指两个月跌超 {REGIME_RULES.marketPct}% 且没在押加息 → 机会；其余中性。结论出来后至少保持 {REGIME_RULES.holdDays} 个交易日。
+          回测只有 2023 年 3 月以后（偏牛市，没有 2022 年那种一路加息一路跌的熊市），当参考，不当保证。
+        </p>
+      </div>
     </section>
   );
 }
@@ -489,6 +651,7 @@ export function FedPage({ view, data, loading, error, ladderNote }: {
   }
   return (
     <section className="space-y-3 md:space-y-5" data-fed-page>
+      <RegimeCard data={data} />
       <RateHero view={view} note={ladderNote} />
       <ExpectationCard expectation={view.expectation} />
       <div className="grid gap-3 md:gap-5 lg:grid-cols-2">

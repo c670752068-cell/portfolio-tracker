@@ -40,7 +40,16 @@ export interface FedWatchData {
   fetchedAt: string;
   series: Partial<Record<string, FredSeries>>;
   mpt: { latest: MptSnapshot | null; weekAgo: MptSnapshot | null; monthAgo: MptSnapshot | null; history?: MptHistoryPoint[] } | null;
+  /** 美联储官网的议息会议日程（end = 公布决议那天，美东下午 2 点） */
+  fomc?: FomcMeeting[] | null;
   errors: string[];
+}
+
+export interface FomcMeeting {
+  start: string;
+  end: string;
+  /** 带点阵图（经济预测）的会 */
+  sep: boolean;
 }
 
 export const FED_RULES = {
@@ -393,6 +402,167 @@ export function expectationView(data: FedWatchData | null, rules = FED_RULES, ch
     date: point.date, e3: point.e3, e6: point.e6, e12: point.e12, ndx: valueAt(ndx, point.date), topRisk: isTop(point),
   }));
   return { date: last.date, horizons, shift, ndxFromHigh, ndxDate, topRisk: isTop(last), next, chart };
+}
+
+// ── 一句话结论：现在是风险还是机会（2026-12-06 用户要求：简单，回看任何一天都能说清楚）──
+//   · 美联储这边看「市场押未来 6 个月加 / 降多少」（亚特兰大联储押注）：≥ +25bp（至少一次加息）= 押加息；≤ −25bp = 押降息。
+//   · 市场这边看纳指 100 两个月（42 个交易日）涨跌 ±5%。
+//   · 押加息、市场没跌、离一年高点不到 8% → 风险（押加息越来越多市场还在涨 = 不太对）；
+//     市场跌了、但没在押加息 → 机会（押降息市场还在跌 = 不太对，拿住、按阶梯加）；其余中性。
+//   · 结论出来后至少保持 10 个交易日，不来回跳。
+
+export const REGIME_RULES = {
+  e6Bp: 25,
+  window: 42,
+  marketPct: 5,
+  /** 已经离高点超过这么多 %，就不再喊风险（跌下来了） */
+  riskMaxFromHighPct: 8,
+  holdDays: 10,
+} as const;
+
+/**
+ * 回测：2023-03 ~ 2026-09 每天的结论 × 纳指 100 之后 63 个交易日（中位数）；worstDrop = 期间最大回撤的中位数。
+ * 只有 3 年多、偏牛市，没有 2022 年那种一路加息一路跌的熊市。
+ */
+export const REGIME_BACKTEST = {
+  all: { days: 861, fwd3m: 5.9, downOdds: 23, worstDrop: -4.0 },
+  risk: { days: 77, fwd3m: -2.4, downOdds: 66, worstDrop: -8.1 },
+  neutral: { days: 620, fwd3m: 5.2, downOdds: 23, worstDrop: -3.9 },
+  opportunity: { days: 122, fwd3m: 14.3, downOdds: 2, worstDrop: -2.6 },
+} as const;
+
+export type RegimeLevel = 'risk' | 'opportunity' | 'neutral';
+
+export interface RegimePoint {
+  date: string;
+  level: RegimeLevel;
+  /** 当天单看的结论（没有 10 天保持） */
+  rawLevel: RegimeLevel;
+  fed: 'hawkish' | 'dovish' | 'flat';
+  market: 'up' | 'down' | 'flat';
+  e6: number | null;
+  /** 纳指两个月涨跌 % */
+  ndxChange: number | null;
+  ndxFromHigh: number | null;
+  ndx: number | null;
+}
+
+export function regimeHistory(data: FedWatchData | null, rules = REGIME_RULES): RegimePoint[] {
+  const history = data?.mpt?.history ?? [];
+  const ndx = data?.series.NASDAQ100;
+  const out: RegimePoint[] = [];
+  let level: RegimeLevel | null = null;
+  let age = 0;
+  history.forEach((point, i) => {
+    const then = i >= rules.window ? history[i - rules.window] : null;
+    const nowValue = valueAt(ndx, point.date);
+    const thenValue = then ? valueAt(ndx, then.date) : null;
+    const ndxChange = nowValue !== null && thenValue ? (nowValue / thenValue - 1) * 100 : null;
+    const ndxFromHigh = fromHigh(ndx, point.date);
+    if (point.e6 === null || ndxChange === null) return;
+    const fed = point.e6 >= rules.e6Bp ? 'hawkish' : point.e6 <= -rules.e6Bp ? 'dovish' : 'flat';
+    const market = ndxChange >= rules.marketPct ? 'up' : ndxChange <= -rules.marketPct ? 'down' : 'flat';
+    const nearTop = ndxFromHigh !== null && ndxFromHigh >= -FED_RULES.nearHighPct && fed === 'hawkish';
+    const riskZone = ndxFromHigh !== null && ndxFromHigh > -rules.riskMaxFromHighPct;
+    const rawLevel: RegimeLevel = (fed === 'hawkish' && market !== 'down' && riskZone) || nearTop ? 'risk'
+      : market === 'down' && fed !== 'hawkish' ? 'opportunity' : 'neutral';
+    if (level === null || rawLevel === level) {
+      level = level ?? rawLevel;
+      age += 1;
+    } else if (level === 'neutral' || age >= rules.holdDays) {
+      level = rawLevel;
+      age = 0;
+    } else {
+      age += 1;
+    }
+    out.push({ date: point.date, level, rawLevel, fed, market, e6: point.e6, ndxChange, ndxFromHigh, ndx: nowValue });
+  });
+  return out;
+}
+
+export interface RegimeText {
+  title: string;
+  detail: string;
+  action: string;
+  /** 押注和股价走反了 */
+  divergence: boolean;
+}
+
+const bp = (value: number | null) => (value === null ? '—' : `${value > 0 ? '+' : ''}${Math.round(value)}bp`);
+const pct = (value: number | null) => (value === null ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(1)}%`);
+const hikes = (value: number) => (Math.abs(value) / 25).toFixed(1).replace(/\.0$/, '');
+
+export function regimeText(point: RegimePoint): RegimeText {
+  const e6 = point.e6 ?? 0;
+  const fedText = point.fed === 'hawkish' ? `市场押未来半年加息 ${bp(e6)}（约 ${hikes(e6)} 次）`
+    : point.fed === 'dovish' ? `市场押未来半年降息 ${bp(e6)}（约 ${hikes(e6)} 次）` : `市场押未来半年利率基本不动（${bp(e6)}）`;
+  const detail = `${fedText}，纳指两个月 ${pct(point.ndxChange)}，离一年高点 ${pct(point.ndxFromHigh)}`;
+  if (point.level === 'risk') {
+    const up = point.market === 'up';
+    return {
+      title: up ? '风险：押加息，市场还在涨——不太对' : '风险：市场在押加息，股价还没反应',
+      detail,
+      action: '别追高。清掉 3 倍杠杆和期权，正股考虑减仓；等跌下来到恐慌档，再按阶梯买回来',
+      divergence: up,
+    };
+  }
+  if (point.level === 'opportunity') {
+    const dovish = point.fed === 'dovish';
+    return {
+      title: dovish ? '机会：押降息，市场却在跌——不太对' : '机会：跌了，但不是加息押注造成的',
+      detail,
+      action: '跌不是因为利率。拿住筹码别割肉，按分档阶梯分批加，别一次打满',
+      divergence: dovish,
+    };
+  }
+  if (point.fed === 'hawkish' && (point.market === 'down' || (point.ndxFromHigh ?? 0) <= -REGIME_RULES.riskMaxFromHighPct)) {
+    return { title: '中性：跌得有原因——市场在消化加息', detail, action: '这不是背离。别提前抄底，也别恐慌卖；等恐慌档再按阶梯买', divergence: false };
+  }
+  if (point.fed === 'dovish' && point.market !== 'down') {
+    return { title: '中性偏顺：押降息，市场在涨', detail, action: '拿着就好，别因为顺风去加杠杆', divergence: false };
+  }
+  return { title: '中性：没有明显信号', detail, action: '没信号就不动', divergence: false };
+}
+
+/** 某天给出结论后，纳指实际走了多少（数据不够就是 null） */
+export function regimeOutcome(points: RegimePoint[], date: string): { month1: number | null; month3: number | null; worstDrop: number | null } {
+  const i = points.findIndex((point) => point.date >= date);
+  const base = i >= 0 ? points[i].ndx : null;
+  if (i < 0 || base === null) return { month1: null, month3: null, worstDrop: null };
+  const at = (n: number) => (i + n < points.length && points[i + n].ndx !== null ? ((points[i + n].ndx as number) / base - 1) * 100 : null);
+  const window = points.slice(i, i + 64).map((point) => point.ndx).filter((value): value is number => value !== null);
+  return { month1: at(21), month3: at(63), worstDrop: window.length > 21 ? (Math.min(...window) / base - 1) * 100 : null };
+}
+
+/** 下一次议息会议（结束日 ≥ today），和最近一次已经开完的 */
+export function meetingsAround(fomc: FomcMeeting[] | null | undefined, today: string): { next: FomcMeeting | null; last: FomcMeeting | null } {
+  const list = fomc ?? [];
+  return { next: list.find((meeting) => meeting.end >= today) ?? null, last: [...list].reverse().find((meeting) => meeting.end < today) ?? null };
+}
+
+/** 决议公布时刻：结束日美东下午 2 点（自动处理夏令时） */
+export function fomcReleaseAt(end: string): Date {
+  const hourInNewYork = (date: Date) => Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23' }).format(date));
+  const summer = new Date(`${end}T18:00:00Z`);
+  return hourInNewYork(summer) === 14 ? summer : new Date(`${end}T19:00:00Z`);
+}
+
+/** 北京时间「12 月 10 日 周四 03:00」 */
+export function beijingTime(date: Date): string {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date).map((part) => [part.type, part.value]));
+  return `${parts.month} 月 ${parts.day} 日 ${parts.weekday} ${parts.hour}:${parts.minute}`;
+}
+
+/** 会后市场怎么读：会前最后一天 vs 之后最新的 6 个月押注，变了 ≥ 10bp 算偏鹰 / 偏鸽 */
+export function meetingReaction(history: MptHistoryPoint[] | undefined, meeting: FomcMeeting | null): { before: number; after: number; afterDate: string; read: 'hawkish' | 'dovish' | 'inline' } | null {
+  if (!history?.length || !meeting) return null;
+  const before = [...history].reverse().find((point) => point.date < meeting.end && point.e6 !== null);
+  const after = history.at(-1);
+  if (!before || !after || after.date <= meeting.end || before.e6 === null || after.e6 === null) return null;
+  const change = after.e6 - before.e6;
+  return { before: before.e6, after: after.e6, afterDate: after.date, read: change >= 10 ? 'hawkish' : change <= -10 ? 'dovish' : 'inline' };
 }
 
 export interface FedView {

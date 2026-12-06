@@ -1,7 +1,8 @@
 // 美联储观察（2026-12-05 用户要求）：利率预期、通胀拆解、就业 / 信用（判断降息是预防型还是衰退型）。
 // 数据都是公开免费的：
 //   · FRED（圣路易斯联储）：国债收益率、政策利率区间、油价、标普 500、CPI 各分项、失业率、萨姆规则、失业金申请、高收益债利差；
-//   · 亚特兰大联储 Market Probability Tracker（由 CME 3 个月 SOFR 期权推算）：市场押注每个季度的利率、加息 / 降息概率。
+//   · 亚特兰大联储 Market Probability Tracker（由 CME 3 个月 SOFR 期权推算）：市场押注每个季度的利率、加息 / 降息概率；
+//   · 美联储官网议息会议日程（只取日期和是否带点阵图）。
 // 这里只负责抓数和缓存（6 小时），信号怎么算在前端 src/fedWatch.ts（方便测试、改规则）。
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -20,8 +21,8 @@ export const FRED_SERIES = {
   DFEDTARL: '2025-01-01',
   DCOILWTICO: '2025-01-01',
   SP500: '2025-01-01',
-  // 「高位」用纳指 100 判断（回测也是纳指），要过去一年的最高点
-  NASDAQ100: '2025-01-01',
+  // 「高位」用纳指 100 判断（回测也是纳指），押注历史最早那天也要往前看一年的最高点
+  NASDAQ100: '2024-01-01',
   BAMLH0A0HYM2: '2025-01-01',
   ICSA: '2025-01-01',
   UNRATE: '2023-01-01',
@@ -37,6 +38,35 @@ export const FRED_SERIES = {
 export const MPT_URL = 'https://www.atlantafed.org/-/media/Project/Atlanta/FRBA/Documents/research-and-data/data/market-probability-tracker/mpt_histdata.xlsx';
 const fredUrl = (id, start) => `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(id)}&cosd=${start}`;
 const USER_AGENT = 'Mozilla/5.0 (portfolio-tracker fed-watch)';
+export const FOMC_CALENDAR_URL = 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm';
+
+const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+const monthNumber = (text) => MONTHS[String(text).trim().slice(0, 3).toLowerCase()] ?? null;
+const isoDate = (year, month, day) => `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+
+/**
+ * 官网日程页 → [{ start, end, sep }]（按结束日排序）。
+ * 月份可能是「Oct/Nov」、日期「31-1」（跨月）；带 * 的是有点阵图的会；「notation vote」那种书面表决不算会议。
+ */
+export function parseFomcCalendar(html) {
+  const meetings = [];
+  const headings = [...String(html).matchAll(/>(\d{4}) FOMC Meetings</g)];
+  headings.forEach((heading, index) => {
+    const year = Number(heading[1]);
+    const block = String(html).slice(heading.index, headings[index + 1]?.index ?? undefined);
+    for (const match of block.matchAll(/fomc-meeting__month[^>]*>\s*<strong>([^<]+)<\/strong>[\s\S]*?fomc-meeting__date[^>]*>([^<]+)</g)) {
+      const months = match[1].split('/').map(monthNumber);
+      const date = match[2].trim().match(/^(\d{1,2})(?:-(\d{1,2}))?(\*)?$/);
+      if (!date || months.some((month) => month === null)) continue;
+      const firstDay = Number(date[1]);
+      const lastDay = Number(date[2] ?? date[1]);
+      const startMonth = months[0];
+      const endMonth = months.length > 1 ? months[1] : lastDay < firstDay ? startMonth + 1 : startMonth;
+      meetings.push({ start: isoDate(year, startMonth, firstDay), end: isoDate(year + (endMonth > 12 ? 1 : 0), ((endMonth - 1) % 12) + 1, lastDay), sep: Boolean(date[3]) });
+    }
+  });
+  return meetings.sort((a, b) => a.end.localeCompare(b.end));
+}
 
 /** FRED 的 CSV：第一行表头，缺值是「.」 */
 export function parseFredCsv(text) {
@@ -318,7 +348,15 @@ export async function refreshFedWatch({ fetchImpl = fetch, previous = null, now 
   } catch (error) {
     errors.push(`亚特兰大联储：${errorText(error)}`);
   }
-  return { fetchedAt: now().toISOString(), series, mpt, errors };
+  let fomc = previous?.fomc ?? null;
+  try {
+    const meetings = parseFomcCalendar(await withRetry(() => fetchText(fetchImpl, FOMC_CALENDAR_URL), retryWaitMs));
+    if (!meetings.length) throw new Error('日程页没解析出会议');
+    fomc = meetings;
+  } catch (error) {
+    errors.push(`美联储日程：${errorText(error)}`);
+  }
+  return { fetchedAt: now().toISOString(), series, mpt, fomc, errors };
 }
 
 async function readCache(root) {
@@ -341,8 +379,8 @@ export function createFedWatchRoute({ root, sendJson, fetchImpl = fetch, now = (
   let cache = null;
   let lastAttempt = 0;
   let inflight = null;
-  // 缓存缺序列或缺押注历史（例如新加了字段、上次没抓到）也算过期；失败后 15 分钟内不重试
-  const incomplete = (value) => !value.mpt?.history || Object.keys(FRED_SERIES).some((id) => !value.series?.[id]?.length);
+  // 缓存缺序列、缺押注历史或缺会议日程（例如新加了字段、上次没抓到）也算过期；失败后 15 分钟内不重试
+  const incomplete = (value) => !value.mpt?.history || !value.fomc?.length || Object.keys(FRED_SERIES).some((id) => !value.series?.[id]?.length);
   const stale = (value) => !value || +now() - Date.parse(value.fetchedAt) > FED_WATCH_TTL_MS
     || ((value.errors?.length > 0 || incomplete(value)) && +now() - lastAttempt > FAILED_RETRY_MS);
   async function load() {

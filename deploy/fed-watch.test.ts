@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  createFedWatchRoute, excelSerialDate, horizonExpectation, parseFredCsv, parseMptRows, parseMptWorkbook, parseTargetRange, readZipEntries,
+  createFedWatchRoute, excelSerialDate, horizonExpectation, parseFomcCalendar, parseFredCsv, parseMptRows, parseMptWorkbook, parseTargetRange, readZipEntries,
 } from './fed-watch.mjs';
 
 // 全部是假数据
@@ -63,6 +63,13 @@ function fakeXlsx(rows: [string, number, string, string, string][]): Buffer {
     'xl/worksheets/sheet1.xml': '<worksheet><sheetData/></worksheet>',
     'xl/worksheets/sheet3.xml': `<worksheet><sheetData>${sheetRows}</sheetData></worksheet>`,
   });
+}
+
+/** 仿官网日程页的结构 */
+function fakeCalendar(): string {
+  const meeting = (month: string, date: string) => `<div class="row fomc-meeting"><div class="fomc-meeting__month col-md-2"><strong>${month}</strong></div><div class="fomc-meeting__date col-md-10">${date}</div><div>…</div></div>`;
+  return `<h4><a id="1">2027 FOMC Meetings</a></h4>${meeting('January', '26-27')}${meeting('Oct/Nov', '31-1')}`
+    + `<h4><a id="2">2026 FOMC Meetings</a></h4>${meeting('December', '8-9*')}${meeting('May', '22 (notation vote)')}${meeting('Dec', '31-1')}`;
 }
 
 // 2027-03-17 的 Excel 序号
@@ -132,6 +139,16 @@ describe('美联储数据解析', () => {
     expect(result?.monthAgo?.horizons[0]).toMatchObject({ mean: 450, hike: null });
   });
 
+  it('会议日程：按结束日排序；跨月、跨年、点阵图星号；书面表决不算', () => {
+    expect(parseFomcCalendar(fakeCalendar())).toEqual([
+      { start: '2026-12-08', end: '2026-12-09', sep: true },
+      { start: '2026-12-31', end: '2027-01-01', sep: false },
+      { start: '2027-01-26', end: '2027-01-27', sep: false },
+      { start: '2027-10-31', end: '2027-11-01', sep: false },
+    ]);
+    expect(parseFomcCalendar('<html>改版了</html>')).toEqual([]);
+  });
+
   it('读 xlsx（zip + 共享字符串 + 按名字找 DATA 表）', () => {
     const buffer = fakeXlsx([
       ['2026-12-03', MAR_2027, '375bps - 400bps', 'Rate: mean', ' 455.5'],
@@ -160,10 +177,11 @@ describe('美联储接口', () => {
         const buffer = fakeXlsx([['2026-12-03', MAR_2027, '375bps - 400bps', 'Rate: mean', '455']]);
         return { ok: true, arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.length) } as Response;
       }
+      if (url.includes('federalreserve.gov')) return { ok: true, text: async () => fakeCalendar() } as Response;
       return { ok: true, text: async () => 'observation_date,X\n2026-12-03,1.5\n' } as Response;
     };
     let clock = new Date('2026-12-05T00:00:00Z');
-    const sent: { status: number; body: { fed?: { series?: Record<string, unknown>; mpt?: unknown } | null; error?: string } }[] = [];
+    const sent: { status: number; body: { fed?: { series?: Record<string, unknown>; mpt?: unknown; fomc?: unknown[] } | null; error?: string } }[] = [];
     const handle = createFedWatchRoute({
       root,
       sendJson: (_res: unknown, status: number, body: unknown) => { sent.push({ status, body: body as (typeof sent)[number]['body'] }); },
@@ -180,6 +198,7 @@ describe('美联储接口', () => {
     await get();
     expect(Object.keys(sent[0].body.fed?.series ?? {})).toContain('DGS2');
     expect(sent[0].body.fed?.mpt).toBeTruthy();
+    expect(sent[0].body.fed?.fomc).toHaveLength(4);
     const first = calls();
     tick(60 * 60_000);
     await get();
