@@ -68,6 +68,7 @@ rsync -e "${RSYNC_SHELL}" -az --delete dist/ "${SERVER}:${REMOTE_RELEASE_WEB}/"
 "${SCP_CMD[@]}" deploy/shame-wall.mjs "${SERVER}:${REMOTE_RELEASE_APP}/shame-wall.mjs"
 "${SCP_CMD[@]}" deploy/net-worth.mjs "${SERVER}:${REMOTE_RELEASE_APP}/net-worth.mjs"
 "${SCP_CMD[@]}" deploy/fed-watch.mjs "${SERVER}:${REMOTE_RELEASE_APP}/fed-watch.mjs"
+"${SCP_CMD[@]}" deploy/json-file-cache.mjs "${SERVER}:${REMOTE_RELEASE_APP}/json-file-cache.mjs"
 "${SCP_CMD[@]}" deploy/overnight-quotes.mjs "${SERVER}:${REMOTE_RELEASE_APP}/overnight-quotes.mjs"
 "${SCP_CMD[@]}" deploy/quote-freshness.mjs "${SERVER}:${REMOTE_RELEASE_APP}/quote-freshness.mjs"
 "${SCP_CMD[@]}" deploy/portfolio-loss.mjs "${SERVER}:${REMOTE_RELEASE_APP}/portfolio-loss.mjs"
@@ -120,6 +121,7 @@ rsync -e "${RSYNC_SHELL}" -az --delete dist/ "${SERVER}:${REMOTE_RELEASE_WEB}/"
   node --check '${REMOTE_RELEASE_APP}/shame-wall.mjs' && \
   node --check '${REMOTE_RELEASE_APP}/net-worth.mjs' && \
   node --check '${REMOTE_RELEASE_APP}/fed-watch.mjs' && \
+  node --check '${REMOTE_RELEASE_APP}/json-file-cache.mjs' && \
   node --check '${REMOTE_RELEASE_APP}/overnight-quotes.mjs' && \
   node --check '${REMOTE_RELEASE_APP}/quote-freshness.mjs' && \
   node --check '${REMOTE_RELEASE_APP}/portfolio-loss.mjs' && \

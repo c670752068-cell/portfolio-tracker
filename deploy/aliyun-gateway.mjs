@@ -78,6 +78,7 @@ import { evaluateTqqqGate, tqqqGateEvents, tqqqGateNote, tqqqHoldings, walkTqqqL
 import { buildShameWall } from './shame-wall.mjs';
 import { createNetWorthRoute } from './net-worth.mjs';
 import { createFedWatchRoute } from './fed-watch.mjs';
+import { createJsonFileCache } from './json-file-cache.mjs';
 import { betaSymbolsFromPositions, computeBetaStats } from './portfolio-beta.mjs';
 import { adjustedClosesFromYahoo, buildQqqSpyGap } from './qqq-spy-gap.mjs';
 import { buildDataSourceStatus, opendReadingForAlerts } from './data-sources.mjs';
@@ -675,10 +676,12 @@ async function handleMaSlopeDashboard(url, symbol, res) {
   }
 }
 
+// 量化分析快照约 1.7MB，几个循环每 30~60 秒都要用：按修改时间缓存，文件没变就不重新解析（只读共用）
+const ANALYSIS_SNAPSHOT = createJsonFileCache(join(PORTFOLIO_ANALYSIS_ROOT, 'latest.json'));
+
 async function readStoredMaSlope(symbol) {
-  const path = join(PORTFOLIO_ANALYSIS_ROOT, 'latest.json');
   try {
-    const snapshot = JSON.parse(await readFile(path, 'utf8'));
+    const snapshot = await ANALYSIS_SNAPSHOT.read();
     const stored = snapshot?.symbols?.[symbol]?.ma_slope;
     if (!stored || typeof stored !== 'object') return null;
     return {
@@ -1436,7 +1439,7 @@ async function runStoredQuantDecisionCycle() {
   if (quantDecisionCycleRunning) return;
   quantDecisionCycleRunning = true;
   try {
-    const snapshot = JSON.parse(await readFile(join(PORTFOLIO_ANALYSIS_ROOT, 'latest.json'), 'utf8'));
+    const snapshot = await ANALYSIS_SNAPSHOT.read();
     const now = new Date();
     const settings = await notificationControl.settings();
     const age = +now - Date.parse(snapshot.generated_at);
@@ -1480,7 +1483,7 @@ async function runStoredChannelReviewCycle() {
   if (channelReviewCycleRunning) return;
   channelReviewCycleRunning = true;
   try {
-    const snapshot = JSON.parse(await readFile(join(PORTFOLIO_ANALYSIS_ROOT, 'latest.json'), 'utf8'));
+    const snapshot = await ANALYSIS_SNAPSHOT.read();
     const positions = await readFile(join(PORTFOLIO_POSITIONS_ROOT, 'latest.json'), 'utf8')
       .then(raw => JSON.parse(raw)?.payload?.positions).catch(() => []);
     const review = await runChannelReviewCycle({
@@ -1672,7 +1675,7 @@ async function runRealtimeMonitorCycle() {
 
     let snapshot = null;
     try {
-      snapshot = JSON.parse(await readFile(join(PORTFOLIO_ANALYSIS_ROOT, 'latest.json'), 'utf8'));
+      snapshot = await ANALYSIS_SNAPSHOT.read();
     } catch { snapshot = null; }
     const positionsPayload = await readFile(join(PORTFOLIO_POSITIONS_ROOT, 'latest.json'), 'utf8')
       .then((raw) => JSON.parse(raw)?.payload || null).catch(() => null);
