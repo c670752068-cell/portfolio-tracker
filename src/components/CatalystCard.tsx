@@ -26,22 +26,33 @@ function whenText(event: CatalystEvent, today: string): string {
   return days === 0 ? '今天' : days === 1 ? '明天' : `${days} 天后`;
 }
 
-function statText(event: CatalystEvent, state: RunState): string {
-  if (event.kind === 'earnings') {
-    const s = EARNINGS_BACKTEST[state];
-    return `历史上这种情况（${s.n} 次财报）：次日跌超 5% 占 ${s.bigDropOdds}%，1 个月后中位 ${signed(s.month1)}，${s.downOdds}% 是跌的`;
-  }
-  if (event.kind === 'fomc') {
-    const s = FOMC_EVENT_BACKTEST[state];
-    return `历史上这种情况（${s.n} 次会议）：会后 1 个月纳指中位 ${signed(s.month1)}，${s.downOdds}% 是跌的`;
-  }
-  return '大选前后常见来回晃，没有足够样本做回测';
+/** 每种状态怎么做 + 历史上这种情况事件后怎么走（只列这次出现的状态） */
+function StateGuide({ states }: { states: RunState[] }) {
+  const order: RunState[] = ['hot', 'beaten', 'normal'];
+  return (
+    <ul className="mt-2 space-y-1.5 rounded-xl bg-surface-overlay/60 p-2" data-catalyst-guide>
+      {order.filter((state) => states.includes(state)).map((state) => {
+        const e = EARNINGS_BACKTEST[state];
+        const f = FOMC_EVENT_BACKTEST[state];
+        return (
+          <li key={state} className="text-xs">
+            <span className={`mr-1.5 rounded-full px-2 py-0.5 font-bold ${STATE_CLASS[state]}`}>{RUN_STATE_META[state].label}</span>
+            <span className="text-ink-secondary">👉 {RUN_STATE_META[state].advice}</span>
+            <span className="mt-0.5 block text-[11px] text-ink-muted">
+              历史上：财报 {e.n} 次，次日跌超 5% 占 {e.bigDropOdds}%、1 个月后中位 {signed(e.month1)}、{e.downOdds}% 是跌的；
+              议息 {f.n} 次，会后 1 个月纳指中位 {signed(f.month1)}、{f.downOdds}% 是跌的
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 function EventRow({ event, data, today, run }: { event: CatalystEvent; data: FedWatchData; today: string; run: RunUp | null }) {
   const past = event.kind === 'earnings' && event.symbol ? pastReactions(data.earnings?.[event.symbol]) : [];
   return (
-    <li className="py-2" data-catalyst={`${event.kind}:${event.symbol ?? ''}:${event.date}`}>
+    <li className="py-1.5" data-catalyst={`${event.kind}:${event.symbol ?? ''}:${event.date}`}>
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span className="w-[4.5rem] shrink-0 text-sm font-bold tabular-nums text-ink-primary">{md(event.date)} {weekday(event.date)}</span>
         <span className="text-sm font-semibold text-ink-primary">{KIND_ICON[event.kind]} {event.title}</span>
@@ -52,10 +63,8 @@ function EventRow({ event, data, today, run }: { event: CatalystEvent; data: Fed
         <div className="mt-1 pl-0 md:pl-[5rem]">
           <p className="text-xs">
             <span className={`mr-1.5 rounded-full px-2 py-0.5 font-bold ${STATE_CLASS[run.state]}`}>{RUN_STATE_META[run.state].label}</span>
-            <span className="tabular-nums text-ink-muted">{event.kind === 'earnings' ? '' : '纳指 '}近 1 月 {signed(run.run1m)} · 离一年高点 {signed(run.fromHigh)}</span>
+            <span className="tabular-nums text-ink-muted">{event.kind === 'earnings' ? '' : '看纳指：'}近 1 月 {signed(run.run1m)} · 离一年高点 {signed(run.fromHigh)}</span>
           </p>
-          <p className="mt-1 text-xs text-ink-secondary">👉 {RUN_STATE_META[run.state].advice}</p>
-          <p className="mt-0.5 text-[11px] text-ink-muted">{statText(event, run.state)}</p>
           {past.length > 0 && (
             <p className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-ink-muted">
               它过去 {past.length} 次财报次日：
@@ -112,6 +121,7 @@ export function CatalystCard({ data, today }: { data: FedWatchData; today: strin
       {soon.length > 0
         ? <ul className="mt-2 divide-y divide-neutral/30">{soon.map((event) => <EventRow key={`${event.kind}-${event.symbol}-${event.date}`} event={event} data={data} today={today} run={runs.get(event) ?? null} />)}</ul>
         : <p className="mt-2 text-sm text-ink-secondary">接下来 {DETAIL_DAYS} 天没有大事件。</p>}
+      {runs.size > 0 && <StateGuide states={[...runs.values()].flatMap((run) => (run ? [run.state] : []))} />}
       <details className="mt-2 border-t border-neutral/30 pt-2">
         <summary className="cursor-pointer text-sm font-semibold text-ink-secondary">未来一年全部事件（按月）</summary>
         <YearGrid events={events} />
