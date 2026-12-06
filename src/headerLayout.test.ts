@@ -33,8 +33,8 @@ describe('header stays compact on a phone', () => {
     expect(themeSource).toContain('shrink-0');
   });
 
-  it('五个标签：总览、板块轮动、决策、日志、资产总值（2026-12-03 加）；卖出和设置先隐藏（2026-11-21），退役页面没有回来', () => {
-    expect(appSource.match(/<TabBtn/g)).toHaveLength(5);
+  it('六个标签：总览、板块轮动、决策、日志、资产总值（2026-12-03 加）、美联储（2026-12-05 加）；卖出和设置先隐藏（2026-11-21），退役页面没有回来', () => {
+    expect(appSource.match(/<TabBtn/g)).toHaveLength(6);
     expect(appSource).not.toContain('label="条件查询"');
     expect(appSource).not.toContain('label={<>持仓');
     expect(appSource).not.toContain('label="卖出"');
@@ -51,12 +51,13 @@ describe('header stays compact on a phone', () => {
     expect(appSource.indexOf('label="资产总值"')).toBeGreaterThan(journal);
   });
 
-  it('导航格子跟着标签数量一起改成 5 列，滑块宽度也是 1/5', () => {
+  it('导航格子跟着标签数量一起改成 6 列，滑块宽度也是 1/6；美联储排在资产总值后面', () => {
     const nav = appSource.slice(appSource.indexOf('<nav'), appSource.indexOf('</nav>'));
-    expect(nav).toContain('grid-cols-5');
-    expect(nav).not.toContain('grid-cols-6');
-    expect(nav).toContain('w-[calc((100%_-_0.25rem)/5)]');
-    expect(nav).toContain('sm:w-[calc((100%_-_0.5rem)/5)]');
+    expect(nav).toContain('grid-cols-6');
+    expect(nav).not.toContain('grid-cols-5');
+    expect(nav).toContain('w-[calc((100%_-_0.25rem)/6)]');
+    expect(nav).toContain('sm:w-[calc((100%_-_0.5rem)/6)]');
+    expect(appSource.indexOf('label="美联储"')).toBeGreaterThan(appSource.indexOf('label="资产总值"'));
   });
 
   it('moves manual holdings maintenance into a collapsed section at the bottom of settings', () => {

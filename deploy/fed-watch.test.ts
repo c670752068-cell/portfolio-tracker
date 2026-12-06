@@ -1,0 +1,164 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  createFedWatchRoute, excelSerialDate, parseFredCsv, parseMptRows, parseMptWorkbook, parseTargetRange, readZipEntries,
+} from './fed-watch.mjs';
+
+// 全部是假数据
+
+/** 拼一个最小 zip（deflate），用来造假的 xlsx */
+function makeZip(files: Record<string, string>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(files)) {
+    const nameBuf = Buffer.from(name);
+    const data = deflateRawSync(Buffer.from(content));
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(content.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(content.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const centralBuf = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(Object.keys(files).length, 8);
+  end.writeUInt16LE(Object.keys(files).length, 10);
+  end.writeUInt32LE(centralBuf.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, centralBuf, end]);
+}
+
+function fakeXlsx(rows: [string, number, string, string, string][]): Buffer {
+  const strings: string[] = [];
+  const index = (text: string) => {
+    const found = strings.indexOf(text);
+    if (found >= 0) return found;
+    strings.push(text);
+    return strings.length - 1;
+  };
+  const sheetRows = [['date', 'reference_start', 'target_range', 'field', 'value'], ...rows].map((row, r) => `<row r="${r + 1}">${row.map((value, c) => {
+    const ref = `${'ABCDE'[c]}${r + 1}`;
+    return typeof value === 'number' ? `<c r="${ref}"><v>${value}</v></c>` : `<c r="${ref}" t="s"><v>${index(value)}</v></c>`;
+  }).join('')}</row>`).join('');
+  return makeZip({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="LICENSE" sheetId="1" r:id="rId1"/><sheet name="DATA" sheetId="3" r:id="rId3"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId3" Target="worksheets/sheet3.xml"/></Relationships>',
+    'xl/sharedStrings.xml': `<sst>${strings.map((s) => `<si><t>${s.replace(/&/g, '&amp;')}</t></si>`).join('')}</sst>`,
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData/></worksheet>',
+    'xl/worksheets/sheet3.xml': `<worksheet><sheetData>${sheetRows}</sheetData></worksheet>`,
+  });
+}
+
+// 2027-03-17 的 Excel 序号
+const MAR_2027 = 46463;
+
+describe('美联储数据解析', () => {
+  it('FRED CSV：跳过表头和缺值「.」', () => {
+    expect(parseFredCsv('observation_date,DGS2\n2026-12-01,4.80\n2026-12-02,.\n2026-12-03,4.86\n')).toEqual([['2026-12-01', 4.8], ['2026-12-03', 4.86]]);
+  });
+
+  it('利率区间和 Excel 日期', () => {
+    expect(parseTargetRange('375bps - 400bps')).toEqual([375, 400]);
+    expect(parseTargetRange('乱码')).toBeNull();
+    expect(excelSerialDate(MAR_2027)).toBe('2027-03-17');
+  });
+
+  it('长表 → 最新 / 一周前 / 一个月前，每个季度窗口的均值和概率', () => {
+    const rows: [string, string, string, string, string][] = [];
+    for (const [date, mean] of [['2026-11-01', 420], ['2026-11-25', 440], ['2026-12-03', 460]] as const) {
+      rows.push([date, String(MAR_2027), '375bps - 400bps', 'Rate: mean', String(mean)]);
+      rows.push([date, String(MAR_2027), '375bps - 400bps', 'Prob: hike', ' 90.5']);
+      rows.push([date, String(MAR_2027), '375bps - 400bps', 'Prob: 400bps - 425bps', '10']);
+    }
+    const result = parseMptRows(rows);
+    expect(result?.latest?.date).toBe('2026-12-03');
+    expect(result?.latest?.targetBp).toEqual([375, 400]);
+    expect(result?.latest?.horizons).toEqual([{ start: '2027-03-17', mean: 460, p25: null, p75: null, cut: null, hike: 90.5 }]);
+    expect(result?.weekAgo?.date).toBe('2026-11-25');
+    expect(result?.monthAgo?.date).toBe('2026-11-01');
+  });
+
+  it('读 xlsx（zip + 共享字符串 + 按名字找 DATA 表）', () => {
+    const buffer = fakeXlsx([
+      ['2026-12-03', MAR_2027, '375bps - 400bps', 'Rate: mean', ' 455.5'],
+      ['2026-12-03', MAR_2027, '375bps - 400bps', 'Prob: cut', ' 2.1'],
+    ]);
+    expect([...readZipEntries(buffer).keys()]).toContain('xl/sharedStrings.xml');
+    const result = parseMptWorkbook(buffer);
+    expect(result?.latest?.horizons[0]).toMatchObject({ start: '2027-03-17', mean: 455.5, cut: 2.1 });
+  });
+});
+
+describe('美联储接口', () => {
+  const roots: string[] = [];
+  afterEach(async () => {
+    await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+  });
+
+  async function setup(fail = false) {
+    const root = await mkdtemp(join(tmpdir(), 'fed-watch-'));
+    roots.push(root);
+    let calls = 0;
+    const fetchImpl = async (url: string) => {
+      calls += 1;
+      if (fail) return { ok: false, status: 503 } as Response;
+      if (url.includes('atlantafed')) {
+        const buffer = fakeXlsx([['2026-12-03', MAR_2027, '375bps - 400bps', 'Rate: mean', '455']]);
+        return { ok: true, arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.length) } as Response;
+      }
+      return { ok: true, text: async () => 'observation_date,X\n2026-12-03,1.5\n' } as Response;
+    };
+    let clock = new Date('2026-12-05T00:00:00Z');
+    const sent: { status: number; body: { fed?: { series?: Record<string, unknown>; mpt?: unknown } | null; error?: string } }[] = [];
+    const handle = createFedWatchRoute({
+      root,
+      sendJson: (_res: unknown, status: number, body: unknown) => { sent.push({ status, body: body as (typeof sent)[number]['body'] }); },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: () => clock,
+      retryWaitMs: 0,
+    });
+    const get = () => handle(new URL('https://x/api/portfolio/fed'), { method: 'GET' }, {});
+    return { handle, get, sent, calls: () => calls, tick: (ms: number) => { clock = new Date(+clock + ms); } };
+  }
+
+  it('第一次抓全部数据，6 小时内用缓存', async () => {
+    const { get, sent, calls, tick } = await setup();
+    await get();
+    expect(Object.keys(sent[0].body.fed?.series ?? {})).toContain('DGS2');
+    expect(sent[0].body.fed?.mpt).toBeTruthy();
+    const first = calls();
+    tick(60 * 60_000);
+    await get();
+    expect(calls()).toBe(first);
+  });
+
+  it('抓不到又没有旧数据：返回 fed=null 和错误，不崩', async () => {
+    const { get, sent } = await setup(true);
+    await get();
+    expect(sent[0].body.fed).toBeNull();
+    expect(sent[0].body.error).toBeTruthy();
+  });
+
+  it('别的路径不管，只读', async () => {
+    const { handle, sent } = await setup();
+    expect(await handle(new URL('https://x/api/other'), { method: 'GET' }, {})).toBe(false);
+    await handle(new URL('https://x/api/portfolio/fed'), { method: 'POST' }, {});
+    expect(sent[0].status).toBe(405);
+  });
+});

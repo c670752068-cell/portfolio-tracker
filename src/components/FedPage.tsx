@@ -1,0 +1,377 @@
+// 「美联储」tab：利率逆风灯、市场押注、2026 回放、降息类型、通胀拆解。规则在 src/fedWatch.ts。
+import { useMemo } from 'react';
+import {
+  CartesianGrid, Legend, Line, LineChart, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from 'recharts';
+import {
+  FED_BACKTEST, FED_RULES, RATE_LIGHT_META, type FedLadderNote, type FedView, type FedWatchData, type RateLight,
+} from '../fedWatch';
+
+const TONE_CLASS: Record<string, string> = {
+  loss: 'bg-loss text-white',
+  trim: 'bg-trim text-white',
+  neutral: 'bg-neutral/60 text-ink-primary',
+  gain: 'bg-gain text-white',
+};
+const LIGHT_ICON: Record<RateLight, string> = { strong: '▲▲', headwind: '▲', neutral: '●', tailwind: '▼' };
+
+const pct = (value: number | null | undefined, digits = 2) => (value == null ? '—' : `${value.toFixed(digits)}%`);
+const bp = (value: number | null | undefined) => (value == null ? '—' : `${value >= 0 ? '+' : '−'}${Math.abs(value).toFixed(0)}bp`);
+const signedPct = (value: number) => `${value >= 0 ? '+' : '−'}${Math.abs(value).toFixed(1)}%`;
+const quarter = (start: string) => {
+  const [y, m] = start.split('-').map(Number);
+  return `${y} 年 ${m} 月起`;
+};
+const ts = (date: string) => Date.parse(`${date}T00:00:00Z`);
+const dayLabel = (t: number) => new Date(t).toISOString().slice(2, 10).replace(/-/g, '/');
+const monthTick = (t: number) => `${new Date(t).getUTCMonth() + 1}月`;
+
+function Card({ title, children, note }: { title: string; children: React.ReactNode; note?: string }) {
+  return (
+    <section className="elev-2 rounded-2xl border border-neutral/40 bg-surface-raised p-3 md:p-5">
+      <h2 className="text-sm font-semibold md:text-base">{title}</h2>
+      {note && <p className="mt-0.5 text-[11px] text-ink-muted">{note}</p>}
+      <div className="mt-3">{children}</div>
+    </section>
+  );
+}
+
+function LightPill({ light, big = false }: { light: RateLight; big?: boolean }) {
+  const meta = RATE_LIGHT_META[light];
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full font-bold ${TONE_CLASS[meta.tone]} ${big ? 'px-3 py-1 text-lg' : 'px-2 py-0.5 text-[11px]'} ${light === 'strong' ? 'alert-pulse' : ''}`}>
+      <span aria-hidden="true">{LIGHT_ICON[light]}</span>{meta.label}
+    </span>
+  );
+}
+
+function RateHero({ view, note }: { view: FedView; note: FedLadderNote | null }) {
+  const rate = view.rate;
+  if (!rate) return null;
+  const meta = RATE_LIGHT_META[rate.light];
+  const stats = FED_BACKTEST[rate.light];
+  const moves = rate.spreadBp / 25;
+  return (
+    <section className="elev-2 rounded-2xl border-2 bg-surface-raised p-3 md:p-5" style={{ borderColor: `rgb(var(--${meta.tone === 'neutral' ? 'neutral' : meta.tone}))` }} data-fed-light={rate.light}>
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-sm font-semibold text-ink-secondary">利率逆风灯</span>
+        <LightPill light={rate.light} big />
+        <span className="text-xs text-ink-muted">{rate.date} 收盘{view.strongSince && view.strongSince !== rate.date ? ` · ${view.strongSince} 起强逆风` : ''}</span>
+      </div>
+      <p className="mt-2 text-sm font-semibold text-ink-primary">{meta.meaning}</p>
+      <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
+        <Stat label="2 年期国债" value={pct(rate.y2)} sub="市场对未来两年利率的押注" />
+        <Stat label="政策利率" value={`${rate.lower.toFixed(2)}–${rate.upper.toFixed(2)}%`} sub="美联储现在定的" />
+        <Stat label="押加息还是降息" value={bp(rate.spreadBp)} sub={`≈ ${Math.abs(moves).toFixed(1)} 次${moves >= 0 ? '加息' : '降息'}（2 年期 − 政策利率中值）`}
+          warn={rate.spreadBp >= FED_RULES.headwindSpreadBp} />
+        <Stat label="一个月改了多少" value={bp(rate.changeBp)} sub={`超过 +${FED_RULES.strongChangeBp}bp 且在押加息 = 强逆风`}
+          warn={(rate.changeBp ?? 0) >= FED_RULES.strongChangeBp} />
+      </div>
+      <p className="mt-3 text-xs text-ink-secondary">
+        历史上同样亮「{meta.label}」的日子（纳指 100，2017–2026），接下来 3 个月：中位数 <b className={stats.fwd3m < 0 ? 'text-loss' : 'text-gain'}>{signedPct(stats.fwd3m)}</b>，
+        下跌的概率 <b>{stats.downOdds}%</b>，中途最大回撤中位数 <b className="text-loss">{stats.worstDrop.toFixed(1)}%</b>。
+      </p>
+      {note && (
+        <p className={`mt-2 rounded-xl px-3 py-2 text-sm font-bold ${note.level === 'strong' ? 'bg-loss/10 text-loss' : note.level === 'panic' ? 'bg-buy/10 text-buy' : 'bg-trim/10 text-trim'}`} data-fed-ladder-note={note.level}>
+          {note.text}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function Stat({ label, value, sub, warn = false }: { label: string; value: string; sub: string; warn?: boolean }) {
+  return (
+    <div className="rounded-xl bg-surface-overlay/60 p-2">
+      <p className="text-[11px] text-ink-secondary">{label}</p>
+      <p className={`text-lg font-bold tabular-nums ${warn ? 'text-loss' : 'text-ink-primary'}`}>{value}</p>
+      <p className="text-[10px] leading-snug text-ink-muted">{sub}</p>
+    </div>
+  );
+}
+
+function PricingCard({ view }: { view: FedView }) {
+  const pricing = view.pricing;
+  if (!pricing) return <Card title="市场押注（亚特兰大联储）"><p className="text-xs text-ink-muted">暂时取不到。</p></Card>;
+  const chart = pricing.rows.map((row) => ({
+    label: quarter(row.start).replace(' 年 ', '/').replace(' 月起', ''),
+    today: row.mean / 100,
+    weekAgo: row.weekAgoMean != null ? row.weekAgoMean / 100 : null,
+    monthAgo: row.monthAgoMean != null ? row.monthAgoMean / 100 : null,
+  }));
+  return (
+    <Card title="市场押注：接下来每个季度的利率" note={`亚特兰大联储 Market Probability Tracker（CME 3 个月 SOFR 期权推算），${pricing.date}。虚线是现在的政策利率中值。`}>
+      {pricing.peak && (
+        <p className="mb-2 text-sm font-semibold">
+          市场押到 {quarter(pricing.peak.start)}那个季度最高 <b className={pricing.peak.moves > 0 ? 'text-loss' : 'text-gain'}>{(pricing.peak.mean / 100).toFixed(2)}%</b>，
+          比现在{pricing.peak.moves >= 0 ? '再加' : '降'} <b>{Math.abs(pricing.peak.moves).toFixed(1)}</b> 次（每次 25bp）
+          {pricing.oneYearChangeBp != null && <>；一年后那个季度，一个月里押的利率 <b className={pricing.oneYearChangeBp > 0 ? 'text-loss' : 'text-gain'}>{bp(pricing.oneYearChangeBp)}</b></>}
+        </p>
+      )}
+      <div className="h-56">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={chart} margin={{ top: 6, right: 12, bottom: 0, left: 0 }}>
+            <CartesianGrid stroke="var(--chart-grid)" strokeOpacity={0.5} vertical={false} />
+            <XAxis dataKey="label" tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} interval="preserveStartEnd" />
+            <YAxis domain={['auto', 'auto']} tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} width={44} tickFormatter={(v: number) => `${v.toFixed(1)}%`} />
+            <Tooltip formatter={(v) => (typeof v === 'number' ? `${v.toFixed(2)}%` : String(v))} contentStyle={{ fontSize: 12 }} />
+            <Legend wrapperStyle={{ fontSize: 11 }} />
+            <ReferenceLine y={pricing.targetMidBp / 100} stroke="var(--chart-axis)" strokeDasharray="4 4" />
+            <Line name="今天" dataKey="today" stroke="var(--viz-1)" strokeWidth={2} dot={{ r: 3 }} isAnimationActive={false} />
+            <Line name="一周前" dataKey="weekAgo" stroke="var(--viz-2)" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+            <Line name="一个月前" dataKey="monthAgo" stroke="var(--viz-3)" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full min-w-[30rem] text-xs tabular-nums">
+          <thead className="text-left text-ink-secondary">
+            <tr><th className="py-1 font-medium">季度</th><th className="font-medium">押的利率</th><th className="font-medium">比现在</th><th className="font-medium">降息概率</th><th className="font-medium">加息概率</th><th className="font-medium">一个月前押</th></tr>
+          </thead>
+          <tbody>
+            {pricing.rows.map((row) => (
+              <tr key={row.start} className="border-t border-neutral/30">
+                <td className="py-1">{quarter(row.start)}</td>
+                <td className="font-semibold">{(row.mean / 100).toFixed(2)}%</td>
+                <td className={row.vsNowBp > 0 ? 'text-loss' : 'text-gain'}>{bp(row.vsNowBp)}（{row.moves >= 0 ? '+' : ''}{row.moves.toFixed(1)} 次）</td>
+                <td>{row.cut != null ? `${row.cut.toFixed(0)}%` : '—'}</td>
+                <td className={(row.hike ?? 0) >= 50 ? 'font-semibold text-loss' : ''}>{row.hike != null ? `${row.hike.toFixed(0)}%` : '—'}</td>
+                <td className="text-ink-secondary">{row.monthAgoMean != null ? `${(row.monthAgoMean / 100).toFixed(2)}%` : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
+const REPLAY_START = '2026-01-01';
+
+function ReplayCard({ view, data }: { view: FedView; data: FedWatchData }) {
+  const { spx, rates, oil, strongSpans, moves, domain, ticks } = useMemo(() => {
+    const since = <T extends [string, number]>(rows: T[] | undefined) => (rows ?? []).filter(([date]) => date >= REPLAY_START);
+    const spx = since(data.series.SP500).map(([date, value]) => ({ t: ts(date), v: value }));
+    const oil = since(data.series.DCOILWTICO).map(([date, value]) => ({ t: ts(date), v: value }));
+    const history = view.history.filter((point) => point.date >= REPLAY_START);
+    const rates = history.map((point) => ({ t: ts(point.date), y2: point.y2, upper: point.upper, lower: point.lower }));
+    const strongSpans: [number, number][] = [];
+    for (const point of history) {
+      const t = ts(point.date);
+      const last = strongSpans[strongSpans.length - 1];
+      if (point.light !== 'strong') continue;
+      if (last && t - last[1] <= 5 * 86_400_000) last[1] = t;
+      else strongSpans.push([t, t]);
+    }
+    const moves: { t: number; label: string }[] = [];
+    const upper = data.series.DFEDTARU ?? [];
+    for (let i = 1; i < upper.length; i += 1) {
+      if (upper[i][0] < REPLAY_START || upper[i][1] === upper[i - 1][1]) continue;
+      const diff = Math.round((upper[i][1] - upper[i - 1][1]) * 100);
+      moves.push({ t: ts(upper[i][0]), label: `${diff > 0 ? '加息' : '降息'} ${Math.abs(diff)}bp` });
+    }
+    const all = [...spx, ...rates, ...oil].map((row) => row.t);
+    const domain: [number, number] = all.length ? [Math.min(...all), Math.max(...all)] : [0, 1];
+    // 每月 1 号一个刻度（自动刻度会在同一个月出两次）
+    const ticks: number[] = [];
+    const cursor = new Date(domain[0]);
+    cursor.setUTCDate(1);
+    for (cursor.setUTCMonth(cursor.getUTCMonth() + (cursor.getTime() < domain[0] ? 1 : 0)); cursor.getTime() <= domain[1]; cursor.setUTCMonth(cursor.getUTCMonth() + 1)) ticks.push(cursor.getTime());
+    return { spx, rates, oil, strongSpans, moves, domain, ticks };
+  }, [data, view.history]);
+
+  const xAxis = (
+    <XAxis type="number" dataKey="t" domain={domain} scale="time" ticks={ticks} interval={0} tickFormatter={monthTick} tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} />
+  );
+  const overlays = (
+    <>
+      {strongSpans.map(([x1, x2]) => <ReferenceArea key={x1} x1={x1} x2={x2 + 86_400_000} fill="rgb(var(--loss))" fillOpacity={0.12} ifOverflow="extendDomain" />)}
+      {moves.map((move) => <ReferenceLine key={move.t} x={move.t} stroke="rgb(var(--loss))" strokeDasharray="3 3" />)}
+    </>
+  );
+  const tooltip = (unit: string) => (
+    <Tooltip labelFormatter={(t) => dayLabel(Number(t))} formatter={(v) => (typeof v === 'number' ? `${unit === '$' ? '$' : ''}${v.toFixed(unit === '%' ? 2 : 0)}${unit === '%' ? '%' : ''}` : String(v))} contentStyle={{ fontSize: 12 }} />
+  );
+  const chartBox = 'h-36 md:h-40';
+  return (
+    <Card title="2026 回放：利率预期、股市、油价" note="三张图同一条时间轴（指着一张，三张一起显示）。红色底色 = 强逆风的日子；红虚线 = 美联储真的动了利率。">
+      <div className="mb-2 flex flex-wrap gap-2 text-[11px]">
+        {moves.map((move) => <span key={move.t} className="rounded bg-loss/10 px-1.5 py-0.5 font-semibold text-loss">{dayLabel(move.t)} {move.label}</span>)}
+        {strongSpans.map(([x1, x2]) => <span key={x1} className="rounded bg-loss/10 px-1.5 py-0.5 text-loss">强逆风 {dayLabel(x1)}–{dayLabel(x2)}</span>)}
+      </div>
+      <p className="text-xs font-semibold text-ink-secondary">标普 500</p>
+      <div className={chartBox}>
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={spx} syncId="fed-replay" syncMethod="value" margin={{ top: 4, right: 12, bottom: 0, left: 0 }}>
+            <CartesianGrid stroke="var(--chart-grid)" strokeOpacity={0.5} vertical={false} />
+            {xAxis}
+            <YAxis domain={['auto', 'auto']} tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} width={44} />
+            {overlays}
+            {tooltip('')}
+            <Line name="标普 500" dataKey="v" stroke="var(--viz-1)" strokeWidth={2} dot={false} isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <p className="mt-2 text-xs font-semibold text-ink-secondary">2 年期国债 vs 政策利率区间（%）</p>
+      <div className={chartBox}>
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={rates} syncId="fed-replay" syncMethod="value" margin={{ top: 4, right: 12, bottom: 0, left: 0 }}>
+            <CartesianGrid stroke="var(--chart-grid)" strokeOpacity={0.5} vertical={false} />
+            {xAxis}
+            <YAxis domain={['auto', 'auto']} tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} width={44} tickFormatter={(v: number) => v.toFixed(1)} />
+            {overlays}
+            {tooltip('%')}
+            <Legend wrapperStyle={{ fontSize: 11 }} />
+            <Line name="2 年期" dataKey="y2" stroke="var(--viz-1)" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line name="政策利率上限" dataKey="upper" stroke="var(--viz-2)" strokeWidth={2} dot={false} type="stepAfter" isAnimationActive={false} />
+            <Line name="政策利率下限" dataKey="lower" stroke="var(--viz-3)" strokeWidth={2} dot={false} type="stepAfter" isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <p className="mt-2 text-xs font-semibold text-ink-secondary">WTI 原油（$/桶）</p>
+      <div className={chartBox}>
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={oil} syncId="fed-replay" syncMethod="value" margin={{ top: 4, right: 12, bottom: 0, left: 0 }}>
+            <CartesianGrid stroke="var(--chart-grid)" strokeOpacity={0.5} vertical={false} />
+            {xAxis}
+            <YAxis domain={['auto', 'auto']} tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} width={44} />
+            {overlays}
+            {tooltip('$')}
+            <Line name="WTI" dataKey="v" stroke="var(--viz-1)" strokeWidth={2} dot={false} isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    </Card>
+  );
+}
+
+const RECESSION_META = {
+  calm: { label: '平稳', tone: 'gain', icon: '●' },
+  watch: { label: '留意', tone: 'trim', icon: '▲' },
+  recession: { label: '衰退信号', tone: 'loss', icon: '▲▲' },
+} as const;
+
+const CUT_TEXT: Record<FedView['cutKind'], string> = {
+  none: '市场现在押的是加息，不是降息。就业还紧，美联储有底气继续加。',
+  preventive: '市场在押降息，而且就业、信用都还稳——像 1995、1998、2019、2024 的预防型降息，历史上股市继续涨。',
+  unclear: '市场在押降息，但就业或信用已经开始变差——分不清是预防型还是衰退型，分档阶梯拉开慢慢买。',
+  recession: '衰退型降息：降息是因为经济在塌（像 2001、2007–08），降息了股市还在跌。别把第一次降息当底。',
+};
+
+function RecessionCard({ view }: { view: FedView }) {
+  const check = view.recession;
+  const meta = RECESSION_META[check.level];
+  return (
+    <Card title="降息类型：预防型还是衰退型" note="降息不一定是好事。看就业和信用：经济还行时的降息股市涨，经济塌了才降息股市照跌。">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold ${TONE_CLASS[meta.tone]}`}><span aria-hidden="true">{meta.icon}</span>经济：{meta.label}</span>
+      </div>
+      <p className="mt-2 text-sm font-semibold">{CUT_TEXT[view.cutKind]}</p>
+      <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
+        <Stat label="失业率" value={pct(check.unemployment, 1)} sub="越低越紧" />
+        <Stat label="萨姆规则" value={check.sahm == null ? '—' : check.sahm.toFixed(2)} sub={`≥ ${FED_RULES.sahm.recession} 历史上就是衰退开始`} warn={(check.sahm ?? 0) >= FED_RULES.sahm.watch} />
+        <Stat label="失业金申请（4 周均）" value={check.claims4w == null ? '—' : `${(check.claims4w / 1000).toFixed(0)}k`} sub={check.claimsRisePct == null ? '' : `比一年最低 ${signedPct(check.claimsRisePct)}`} warn={(check.claimsRisePct ?? 0) >= FED_RULES.claimsRisePct.watch} />
+        <Stat label="高收益债利差" value={pct(check.hySpread)} sub={check.hyChange3m == null ? '' : `3 个月 ${check.hyChange3m >= 0 ? '+' : ''}${check.hyChange3m.toFixed(2)} 个百分点`} warn={(check.hySpread ?? 0) >= FED_RULES.hySpread.watch} />
+      </div>
+      {check.reasons.length > 0 && <ul className="mt-2 list-disc pl-5 text-xs text-ink-secondary">{check.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+    </Card>
+  );
+}
+
+function InflationCard({ view }: { view: FedView }) {
+  const oil = view.oil;
+  return (
+    <Card title="通胀拆解：这次是谁在推 CPI" note="美联储加不加息，看通胀和就业。通胀从哪来决定它能不能自己下来：能源来得快去得也快，工资和房租粘得多。">
+      <p className="mb-2 text-sm font-semibold">
+        {view.drivers.length ? <>现在在推通胀的：<b className="text-loss">{view.drivers.join('、')}</b></> : '没有哪一项明显超标'}
+      </p>
+      <table className="w-full text-xs tabular-nums">
+        <thead className="text-left text-ink-secondary">
+          <tr><th className="py-1 font-medium">项目</th><th className="font-medium">同比</th><th className="font-medium">3 个月前</th><th className="font-medium">月份</th></tr>
+        </thead>
+        <tbody>
+          {view.inflation.map((row) => {
+            const up = row.yoy != null && row.yoyPrev3m != null && row.yoy > row.yoyPrev3m + 0.05;
+            const down = row.yoy != null && row.yoyPrev3m != null && row.yoy < row.yoyPrev3m - 0.05;
+            return (
+              <tr key={row.key} className="border-t border-neutral/30">
+                <td className="py-1">{row.label}{row.pushing && <span className="ml-1.5 rounded bg-loss px-1 text-[10px] font-bold text-white">在推</span>}</td>
+                <td className={`font-semibold ${row.pushing ? 'text-loss' : ''}`}>{pct(row.yoy, 1)} {up ? '↑' : down ? '↓' : ''}</td>
+                <td className="text-ink-secondary">{pct(row.yoyPrev3m, 1)}</td>
+                <td className="text-ink-muted">{row.month ?? '—'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {oil && (
+        <p className="mt-3 rounded-xl bg-surface-overlay/60 p-2 text-xs leading-relaxed">
+          油价现在 <b>${oil.price.toFixed(1)}</b>（{oil.date}），去年同月均价 {oil.yearAgo != null ? `$${oil.yearAgo.toFixed(1)}` : '—'}，同比 <b>{oil.yoyPct != null ? signedPct(oil.yoyPct) : '—'}</b>。
+          {oil.turnsNegative
+            ? <> 如果守在这个价，<b>{oil.turnsNegative.replace('-', ' 年 ')} 月</b>起油价同比会变成负数（去年那时候贵），总 CPI 会跟着往下掉——那时候要看市场是不是不再押加息。</>
+            : oil.yoyPct != null && oil.yoyPct <= 0 ? ' 已经比去年便宜，油价在帮通胀往下走。' : ''}
+        </p>
+      )}
+    </Card>
+  );
+}
+
+function RulesCard() {
+  const order: RateLight[] = ['strong', 'headwind', 'neutral', 'tailwind'];
+  return (
+    <details className="elev-2 rounded-2xl border border-neutral/40 bg-surface-raised p-3 md:p-5">
+      <summary className="cursor-pointer text-sm font-semibold md:text-base">规则和回测（点开）</summary>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-ink-secondary">
+        <li><b>强逆风</b>：2 年期比政策利率中值高 ≥ {FED_RULES.headwindSpreadBp}bp（在押加息），<b>而且</b>一个月内上升 ≥ {FED_RULES.strongChangeBp}bp（押得越来越多）。触发后至少亮 {FED_RULES.strongHoldDays} 个交易日。</li>
+        <li><b>逆风</b>：只满足「高 ≥ {FED_RULES.headwindSpreadBp}bp」。<b>顺风</b>：低 ≥ {Math.abs(FED_RULES.tailwindSpreadBp)}bp（在押降息）。其余是中性。</li>
+        <li>这是<b>减速器，不是卖出扳机</b>：第 0、1 档本来就不加杠杆，强逆风时提示减手里的 3 倍和期权；第 2 档以上（恐慌）照分档阶梯分批买，不看加息。</li>
+        <li>为什么要两个条件一起：只看「押加息」或只看「一个月改了多少」都不准——2023–2024 年 2 年期也常常一个月涨 30bp 以上，但那时市场在押降息，纳指照涨。</li>
+      </ul>
+      <table className="mt-3 w-full text-xs tabular-nums">
+        <thead className="text-left text-ink-secondary">
+          <tr><th className="py-1 font-medium">灯</th><th className="font-medium">天数</th><th className="font-medium">3 个月后中位数</th><th className="font-medium">下跌概率</th><th className="font-medium">中途最大回撤</th></tr>
+        </thead>
+        <tbody>
+          {order.map((light) => {
+            const row = FED_BACKTEST[light];
+            return (
+              <tr key={light} className="border-t border-neutral/30">
+                <td className="py-1"><LightPill light={light} /></td>
+                <td>{row.days}</td>
+                <td className={row.fwd3m < 0 ? 'font-semibold text-loss' : 'text-gain'}>{signedPct(row.fwd3m)}</td>
+                <td>{row.downOdds}%</td>
+                <td className="text-loss">{row.worstDrop.toFixed(1)}%</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="mt-2 text-[11px] text-ink-muted">纳指 100，2017-02 到 2026-09 每个交易日，往后 63 个交易日。中位数不是保证；样本里强逆风主要来自 2022 年和 2026 年。数据：FRED（圣路易斯联储）、亚特兰大联储，服务器每 6 小时更新。仅供参考，不构成投资建议。</p>
+    </details>
+  );
+}
+
+export function FedPage({ view, data, loading, error, ladderNote }: {
+  view: FedView | null;
+  data: FedWatchData | null;
+  loading: boolean;
+  error: string;
+  ladderNote: FedLadderNote | null;
+}) {
+  if (!view || !data) {
+    return <section className="rounded-2xl border border-neutral/40 bg-surface-raised p-5 text-sm text-ink-secondary">{loading ? '美联储数据读取中…' : `美联储数据${error || '暂时取不到'}，稍后再看。`}</section>;
+  }
+  return (
+    <section className="space-y-3 md:space-y-5" data-fed-page>
+      <RateHero view={view} note={ladderNote} />
+      <div className="grid gap-3 md:gap-5 lg:grid-cols-2">
+        <RecessionCard view={view} />
+        <InflationCard view={view} />
+      </div>
+      <PricingCard view={view} />
+      <ReplayCard view={view} data={data} />
+      <RulesCard />
+      {data.errors.length > 0 && <p className="text-[11px] text-trim">部分数据这次没取到，用的是上一份：{data.errors.join('；')}</p>}
+    </section>
+  );
+}

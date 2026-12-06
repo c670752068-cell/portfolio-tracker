@@ -4,6 +4,7 @@
 // 只在两侧真有空白时出现（≥1600px 且不是加宽的研究页），不挡正文。
 import { useEffect, useState } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
+import type { FedLadderNote } from '../fedWatch';
 import { BREAKDOWN_COLORS } from '../positionBreakdown';
 import { KIND_TAG, RAIL_QUOTES, TOPIC_COLOR, breakEvenGain, liveLosses, type LiveLoss } from '../shameRails';
 import { useShameWall, type ShameEntry } from '../shameWall';
@@ -27,7 +28,7 @@ function useWideScreen(): boolean {
 const railClass = 'shame-rail fixed top-5 bottom-5 z-30 hidden flex-col gap-3 overflow-y-auto overscroll-contain pb-2 [scrollbar-width:thin] min-[1600px]:flex';
 const railStyle = { width: 'min(22rem, calc((100vw - 72rem) / 2 - 2.5rem))' };
 
-function LeftRail({ metrics, model, money }: { metrics: PortfolioMetrics | null; model: LadderModel; money: (value: number) => string }) {
+function LeftRail({ metrics, model, money, fedNote }: { metrics: PortfolioMetrics | null; model: LadderModel; money: (value: number) => string; fedNote: FedLadderNote | null }) {
   const losses = liveLosses(metrics);
   const total = losses.reduce((sum, loss) => sum + loss.pnl, 0);
   const worst = losses.reduce<LiveLoss | null>((max, loss) => (!max || loss.pnlPct < max.pnlPct ? loss : max), null);
@@ -48,6 +49,7 @@ function LeftRail({ metrics, model, money }: { metrics: PortfolioMetrics | null;
             ))}
           </ul>
         )}
+        {fedNote && fedNote.level !== 'panic' && <p className="mt-2 rounded bg-red-600/30 px-1.5 py-1 text-[11px] font-bold text-red-100" data-rail-fed>🏦 {fedNote.level === 'strong' ? '利率强逆风：市场突然押更多加息' : '利率逆风：市场在押加息'}</p>}
         {blocked.length > 0 && <p className="mt-2 text-[11px] font-semibold text-red-300">今天 {blocked.map((decision) => decision.key).join('、')} 是「不能」。手痒买了，下面就是结果 ↓</p>}
       </section>
 
@@ -148,7 +150,8 @@ function RightRail({ money }: { money: (value: number) => string }) {
   );
 }
 
-export function ShameRails({ metrics, model, displayCurrency, rates }: {
+export function ShameRails({ metrics, model, displayCurrency, rates, fedNote = null }: {
+  fedNote?: FedLadderNote | null;
   metrics: PortfolioMetrics | null;
   model: LadderModel;
   displayCurrency: DisplayCurrency;
@@ -159,7 +162,7 @@ export function ShameRails({ metrics, model, displayCurrency, rates }: {
   const money = (value: number) => formatDisplayMoney(value, displayCurrency, rates);
   return (
     <>
-      <LeftRail metrics={metrics} model={model} money={money} />
+      <LeftRail metrics={metrics} model={model} money={money} fedNote={fedNote} />
       <RightRail money={money} />
     </>
   );

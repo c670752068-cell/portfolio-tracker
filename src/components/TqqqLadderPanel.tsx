@@ -4,6 +4,7 @@ import type { PositionBreakdown } from '../positionBreakdown';
 import { BreakdownBar, BreakdownList } from './PositionBreakdownView';
 import { useState, type ReactNode } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
+import type { FedLadderNote } from '../fedWatch';
 import { regimeScenario, type Regime } from '../regimeScenarios';
 import { TIER_COLORS, spyLevel, tierDetail, vixLevel, type LadderModel, type RulerTick, type TierPlan } from '../tqqqLadderModel';
 import type { SellWatch } from '../sellWatch';
@@ -80,8 +81,10 @@ function Ruler({ ticks, segments, marker, label }: { ticks: RulerTick[]; segment
   );
 }
 
-export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull', onRegimeChange, breakdown = null }: {
+export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull', onRegimeChange, breakdown = null, fedNote = null }: {
   model: LadderModel;
+  /** 美联储利率逆风灯对这一档说的话（见 fedWatch.ts）；不逆风就是 null */
+  fedNote?: FedLadderNote | null;
   /** 当前总仓位拆开看（期权 → 3 倍 → 2 倍 → 正股 → 现金） */
   breakdown?: PositionBreakdown | null;
   displayCurrency: DisplayCurrency;
@@ -150,6 +153,11 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
             </article>
           ))}
         </div>
+        {fedNote && (
+          <p className={`mt-2 rounded-xl px-3 py-2 text-xs font-bold md:text-sm ${fedNote.level === 'strong' ? 'bg-loss/10 text-loss' : fedNote.level === 'panic' ? 'bg-buy/10 text-buy' : 'bg-trim/10 text-trim'}`} data-fed-note={fedNote.level}>
+            🏦 {fedNote.text}
+          </p>
+        )}
         {model.pauseNote && !allBlocked && (
           <p className="mt-3 flex items-start gap-1.5 text-[11px] text-ink-secondary md:text-xs" data-pause-note>
             <span className="text-loss">⚠</span>

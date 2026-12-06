@@ -99,6 +99,10 @@ export function getServerNetWorthUrl(): string {
   return apiUrl('/api/portfolio/net-worth');
 }
 
+export function getServerFedWatchUrl(): string {
+  return apiUrl('/api/portfolio/fed');
+}
+
 export function getServerDecisionLogUrl(): string {
   return apiUrl('/api/portfolio/decision-log');
 }

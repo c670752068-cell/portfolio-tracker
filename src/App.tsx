@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TqqqLadderPanel } from './components/TqqqLadderPanel';
 import { ShameRails } from './components/ShameRails';
+import { FedPage } from './components/FedPage';
+import { fedLadderNote } from './fedWatch';
+import { useFedWatch } from './useFedWatch';
 import { QqqSpyGapOverview } from './components/QqqSpyGap';
 import { buildLadderModel } from './tqqqLadderModel';
 import { positionBreakdown } from './positionBreakdown';
@@ -59,7 +62,7 @@ import type { AppSettings, CashPosition, DisplayCurrency, ExchangeRates, Holding
 import { loadValueHistory, recordDailyValue, saveValueHistory, type ValuePoint } from './valueHistory';
 import './App.css';
 
-type Tab = 'dashboard' | 'rotation' | 'valuation' | 'calculator' | 'journal' | 'networth' | 'settings';
+type Tab = 'dashboard' | 'rotation' | 'valuation' | 'calculator' | 'journal' | 'networth' | 'fed' | 'settings';
 type QuoteRefreshReason = 'manual' | 'daily' | 'session';
 
 const DAILY_QUOTE_SYNC_KEY = 'portfolio-tracker:daily-quote-sync-key-v1';
@@ -514,6 +517,9 @@ export default function App() {
     tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear', sellWatch, live: liveIndex,
   }), [tqqqGate, metrics, capGuard, portfolioBeta, tqqqLimitState, betaStats, regime, sellWatch, liveIndex]);
   const positionBreakdownView = useMemo(() => positionBreakdown(metrics), [metrics]);
+  // 美联储利率逆风灯接到分档上：第 0/1 档强逆风提示减杠杆；恐慌档照阶梯买（规则见 fedWatch.ts）
+  const fedWatch = useFedWatch();
+  const fedNote = useMemo(() => fedLadderNote(fedWatch.view?.rate?.light, ladderModel.tier), [fedWatch.view, ladderModel.tier]);
   const tqqqLimitText = useMemo(
     () => tqqqLimitNote(tqqqLimitState, (value) => formatDisplayMoney(value, settings.displayCurrency, rates)),
     [tqqqLimitState, settings.displayCurrency, rates],
@@ -615,7 +621,7 @@ export default function App() {
   }
 
   // 「卖出」「设置」两个页先隐藏（2026-11-21 用户要求：只留总览、板块轮动、决策、日志），代码保留
-  const tabIndex = ['dashboard', 'rotation', 'valuation', 'journal', 'networth'].indexOf(tab);
+  const tabIndex = ['dashboard', 'rotation', 'valuation', 'journal', 'networth', 'fed'].indexOf(tab);
   const headerSyncBusy = quoteStatus.loading
     || quantStatus.loading
     || quantAnalysisStatus.loading
@@ -651,7 +657,7 @@ export default function App() {
     <div className={`portfolio-app ${tab === 'valuation' || tab === 'rotation' ? 'is-research-view' : ''} mx-auto min-h-full ${tab === 'valuation' || tab === 'rotation' ? 'max-w-[1760px]' : 'max-w-6xl'} px-2.5 py-1.5 sm:px-6 sm:py-5 md:py-8`}>
       <div aria-hidden="true" className="ambient-glow" />
       {tab !== 'valuation' && tab !== 'rotation' && (
-        <ShameRails metrics={metrics} model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates} />
+        <ShameRails metrics={metrics} model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates} fedNote={fedNote} />
       )}
       <header className="portfolio-header elev-2 sticky top-0 z-40 -mx-2.5 mb-2 flex flex-col gap-1.5 border-b border-neutral/20 bg-surface-base/80 px-2.5 py-1.5 backdrop-blur-xl sm:-mx-6 sm:mb-6 sm:gap-3 sm:px-6 sm:py-3 xl:flex-row xl:items-center xl:justify-between">
         <div className="flex items-start justify-between gap-3 xl:contents">
@@ -697,11 +703,11 @@ export default function App() {
         <div className="flex w-full items-center gap-2 xl:w-auto">
           <NotificationCenter snapshot={quantAnalysis} />
           <nav
-            className="relative grid w-full grid-cols-5 rounded-xl bg-surface-raised/80 p-0.5 text-[11px] shadow-sm ring-1 ring-neutral/20 backdrop-blur-xl sm:rounded-2xl sm:p-1 sm:text-sm xl:w-[32rem]"
+            className="relative grid w-full grid-cols-6 rounded-xl bg-surface-raised/80 p-0.5 text-[11px] shadow-sm ring-1 ring-neutral/20 backdrop-blur-xl sm:rounded-2xl sm:p-1 sm:text-sm xl:w-[34rem]"
           >
             <span
               aria-hidden="true"
-              className="tab-pill absolute bottom-0.5 left-0.5 top-0.5 w-[calc((100%_-_0.25rem)/5)] rounded-[0.65rem] bg-buy shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] sm:bottom-1 sm:left-1 sm:top-1 sm:w-[calc((100%_-_0.5rem)/5)] sm:rounded-xl"
+              className="tab-pill absolute bottom-0.5 left-0.5 top-0.5 w-[calc((100%_-_0.25rem)/6)] rounded-[0.65rem] bg-buy shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] sm:bottom-1 sm:left-1 sm:top-1 sm:w-[calc((100%_-_0.5rem)/6)] sm:rounded-xl"
               style={{ transform: `translateX(${Math.max(tabIndex, 0) * 100}%)`, opacity: tabIndex < 0 ? 0 : 1 }}
             />
             <TabBtn label="总览" active={tab === 'dashboard'} onClick={() => changeTab('dashboard')} />
@@ -709,6 +715,7 @@ export default function App() {
             <TabBtn label="决策" active={tab === 'valuation'} onClick={() => changeTab('valuation')} />
             <TabBtn label="日志" active={tab === 'journal'} onClick={() => changeTab('journal')} />
             <TabBtn label="资产总值" active={tab === 'networth'} onClick={() => changeTab('networth')} />
+            <TabBtn label="美联储" active={tab === 'fed'} onClick={() => changeTab('fed')} />
           </nav>
         </div>
       </header>
@@ -726,7 +733,7 @@ export default function App() {
           <MarketIndicators snapshot={quantAnalysis} positionBadge={capBadge} />
           {/* TQQQ 分档放在 VIX 卡片下面（用户 2026-11-21 要求，不置顶） */}
           <TqqqLadderPanel
-            model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates} breakdown={positionBreakdownView}
+            model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates} breakdown={positionBreakdownView} fedNote={fedNote}
             regime={regime} onRegimeChange={changeRegime}
           />
           {/* QQQ vs SPY 年涨幅差（用户 2026-11-23 要求）：超涨提醒减 QQQ / TQQQ / 科技股 */}
@@ -819,6 +826,9 @@ export default function App() {
       )}
       {tab === 'networth' && privateDataState === 'ready' && (
         <NetWorthPage metrics={metrics} rates={rates} displayCurrency={settings.displayCurrency} snapshot={quantAnalysis} />
+      )}
+      {tab === 'fed' && privateDataState === 'ready' && (
+        <FedPage view={fedWatch.view} data={fedWatch.data} loading={fedWatch.loading} error={fedWatch.error} ladderNote={fedNote} />
       )}
       {tab === 'settings' && (
         <section className="space-y-4">
