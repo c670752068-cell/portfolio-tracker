@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   beijingTime, buildFedView, expectationView, fedLadderNote, fomcReleaseAt, inflationBreakdown, marketPricing, meetingReaction, meetingsAround,
-  buyHistory, buyOutcome, buyText, hawkTurns, oilBaseEffect, rateHistory, recessionCheck, valueAt,
+  buyHistory, buyOutcome, buyText, hawkTurns, oilBaseEffect, withLiveIndex, rateHistory, recessionCheck, valueAt,
   type BuyPoint, type FedWatchData, type FredSeries,
 } from './fedWatch';
 
@@ -243,12 +243,40 @@ describe('现在买，是在跟美联储作对吗', () => {
     expect(rows[14].count).toBe(1);
   });
 
-  it('接到分档上：作对 → 清杠杆；可以买 → 按阶梯；先别急在恐慌档 → 小额；不动不说话', () => {
-    expect(fedLadderNote('fight', 0)?.text).toContain('拿了利润先走');
-    expect(fedLadderNote('buy', 2)?.level).toBe('buy');
-    expect(fedLadderNote('wait', 3)?.text).toContain('小额');
-    expect(fedLadderNote('hold', 1)).toBeNull();
+  it('接到分档上：作对 → 清杠杆；可以买 → 按阶梯（反弹中只小额）；先别急在恐慌档 → 小额；不动不说话', () => {
+    expect(fedLadderNote({ answer: 'fight', small: false }, 0)?.text).toContain('拿了利润先走');
+    expect(fedLadderNote({ answer: 'buy', small: false }, 2)?.level).toBe('buy');
+    expect(fedLadderNote({ answer: 'buy', small: true }, 0)?.text).toContain('不加杠杆');
+    expect(fedLadderNote({ answer: 'wait', small: false }, 3)?.text).toContain('小额');
+    expect(fedLadderNote({ answer: 'hold', small: false }, 1)).toBeNull();
     expect(fedLadderNote(null, 1)).toBeNull();
+  });
+
+  it('3 个月内跌到过 10%、现在反弹：不算「在作对」；通胀还在推 → 小额买；还在 −10% 以下 → 先别急', () => {
+    // 第 300 天跌到 85（−15%），第 340 天起反弹到 95（−5%）；市场押加息、核心通胀加速
+    const spx = (i: number) => (i < 300 ? 100 : i < 340 ? 85 : 95);
+    const accel = (i: number) => (i >= 32 ? 0.006 : 0.002);
+    const bounced = last(makeData(400, { spx, y2: () => 4.4, coreMonthly: accel }));
+    expect(bounced.troughPct).toBeCloseTo(-15);
+    expect(bounced.answer).toBe('buy');
+    expect(bounced.small).toBe(true);
+    expect(buyText(bounced).title).toContain('小额');
+    expect(buyText(bounced).why).toContain('跌到过');
+    const stillDown = buyHistory(makeData(400, { spx, y2: () => 4.4, coreMonthly: accel }), '2025-06-01').find((point) => point.date === days(400, START)[320]) as BuyPoint;
+    // 只从最近几天开始算，也要看得到之前那次下跌（buildFedView 就是这样调的）
+    expect(buyHistory(makeData(400, { spx, y2: () => 4.4, coreMonthly: accel }), days(400, START)[395]).at(-1)?.troughPct).toBeCloseTo(-15);
+    expect(stillDown.answer).toBe('wait');
+    // 跌过的那天超过 3 个月（63 个交易日），又回到押加息 → 在作对
+    const old = last(makeData(500, { spx: (i) => (i < 300 ? 100 : i < 340 ? 85 : 99), y2: () => 4.4 }));
+    expect(old.answer).toBe('fight');
+  });
+
+  it('实时价接到序列后面：同一天替换，更早的不要', () => {
+    const data: FedWatchData = { fetchedAt: '', errors: [], mpt: null, series: { SP500: [['2026-12-02', 100], ['2026-12-03', 101]], NASDAQ100: [['2026-12-03', 400]] } };
+    expect(withLiveIndex(data, { date: '2026-12-04', spx: 99, ndx: null })?.series.SP500?.at(-1)).toEqual(['2026-12-04', 99]);
+    expect(withLiveIndex(data, { date: '2026-12-04', spx: 99, ndx: null })?.series.NASDAQ100).toEqual([['2026-12-03', 400]]);
+    expect(withLiveIndex(data, { date: '2026-12-03', spx: 98, ndx: 390 })?.series.SP500).toEqual([['2026-12-02', 100], ['2026-12-03', 98]]);
+    expect(withLiveIndex(data, { date: '2026-12-01', spx: 98, ndx: 390 })?.series.SP500).toHaveLength(2);
   });
 
   it('回看某天：之后 1 / 3 个月纳指走了多少', () => {

@@ -406,14 +406,18 @@ export function expectationView(data: FedWatchData | null, rules = FED_RULES, ch
 
 // ── 现在买，是在跟美联储作对吗？（2026-12-06 用户要求：只回答这一个问题）──
 //   · 作对：标普还没从一年高点跌到 10%，市场却押着加息（2 年期比政策利率中值高 ≥ 25bp；回落到 15bp 以下才解除，不来回跳）→ 拿了利润先走。
-//   · 可以买：标普已经离高点 ≥ 10%（市场认输了），油价 3 个月没涨、核心通胀没加速（美联储没理由再紧）→ 按阶梯买。
-//   · 先别急：标普跌了 ≥ 10%，但油价在涨或通胀在加速 → 美联储还没理由停，现在买还是在作对。
+//   · 「市场认输」= 3 个月内标普离一年高点跌到过 ≥ 10%（已经跌过一轮，现在反弹也算——2026-12-06 用户指出：跌完了在反弹，不是在高位）。
+//   · 可以买：市场认输了，油价 3 个月没涨、核心通胀没加速（美联储没理由再紧）→ 按阶梯买；
+//     已经反弹回 10% 以内、但油价 / 通胀还在推或还押加息 → 可以小额买、不加杠杆（可能还有第二跌）。
+//   · 先别急：标普现在还在 10% 以下，而且油价在涨或通胀在加速 → 美联储还没理由停，现在买还是在作对。
 //   · 其余：不动。
 //   「放鹰」= 2 年期国债一周（5 个交易日）涨 ≥ 15bp（市场被美联储吓到、突然押更多加息）；同一轮里数第几次，只做提醒。
 //   就业变松、金融没出事只做参考（加分 / 警告），不改结论。
 
 export const BUY_RULES = {
   fallenPct: 10,
+  /** 「跌过」往回看多少个交易日 */
+  fallenLookback: 63,
   hikeSpreadBp: 25,
   /** 「作对」亮了以后，押注回落到这个以下才解除 */
   hikeExitBp: 15,
@@ -442,10 +446,12 @@ export const BUY_RULES = {
  */
 export const BUY_BACKTEST = {
   all: { days: 2328, fwd3m: 5.5, downOdds: 27, worstDrop: -4.0 },
-  fight: { days: 601, fwd3m: 1.8, downOdds: 44, worstDrop: -6.6 },
-  hold: { days: 1365, fwd3m: 6.3, downOdds: 19, worstDrop: -3.3 },
+  fight: { days: 463, fwd3m: 0.1, downOdds: 50, worstDrop: -7.0 },
+  hold: { days: 1019, fwd3m: 5.4, downOdds: 23, worstDrop: -4.3 },
   wait: { days: 134, fwd3m: -1.9, downOdds: 55, worstDrop: -11.3 },
-  buy: { days: 228, fwd3m: 14.7, downOdds: 11, worstDrop: -2.9 },
+  buy: { days: 300, fwd3m: 13.3, downOdds: 4, worstDrop: -0.9 },
+  /** 可以买里的「小额」：反弹中，但油价 / 通胀 / 加息押注还没退 */
+  buySmall: { days: 412, fwd3m: 6.1, downOdds: 15, worstDrop: -3.7 },
 } as const;
 
 /** 回测：2016–2026 共 53 次放鹰，按同一轮第几次分（纳指之后 3 个月） */
@@ -495,7 +501,12 @@ export function hawkTurns(dgs2: FredSeries | undefined, rules = BUY_RULES): { da
 export interface BuyPoint {
   date: string;
   answer: BuyAnswer;
+  /** 可以买，但只能小额（反弹中，油价 / 通胀还在推或还押加息） */
+  small: boolean;
   spxFromHigh: number | null;
+  /** 3 个月内最深跌到多少、哪天 */
+  troughPct: number | null;
+  troughDate: string | null;
   ndxFromHigh: number | null;
   spreadBp: number | null;
   hawkCount: number;
@@ -564,10 +575,16 @@ export function buyHistory(data: FedWatchData | null, from = '2026-01-01', rules
   const spx = series?.SP500;
   if (!series || !spx?.length) return [];
   const hawk = hawkTurns(series.DGS2, rules);
+  // 每天离一年高点多少：整条序列先算好，「3 个月内最深」不受 from 影响
+  const drawdowns = spx.map(([, value], i) => {
+    let high = -Infinity;
+    for (let j = Math.max(0, i - 251); j <= i; j += 1) high = Math.max(high, spx[j][1]);
+    return (value / high - 1) * 100;
+  });
   const out: BuyPoint[] = [];
   spx.forEach(([date], i) => {
     if (date < from) return;
-    const spxFromHigh = fromHigh(spx, date);
+    const spxFromHigh = drawdowns[i];
     const ndxFromHigh = fromHigh(series.NASDAQ100, date);
     const y2 = valueAt(series.DGS2, date);
     const upper = valueAt(series.DFEDTARU, date);
@@ -582,18 +599,28 @@ export function buyHistory(data: FedWatchData | null, from = '2026-01-01', rules
     const core = coreInflation(series.CPILFESL, date);
     const jobs = jobsSnapshot(series, date, rules);
     const hySpread = valueAt(series.BAMLH0A0HYM2, date);
-    const fallen = spxFromHigh !== null && spxFromHigh <= -rules.fallenPct;
+    const fallenNow = spxFromHigh !== null && spxFromHigh <= -rules.fallenPct;
+    let troughPct = spxFromHigh;
+    let troughDate = date;
+    for (let j = Math.max(0, i - rules.fallenLookback + 1); j < i; j += 1) {
+      if (drawdowns[j] < troughPct) {
+        troughPct = drawdowns[j];
+        troughDate = spx[j][0];
+      }
+    }
+    const fallen = troughPct !== null && troughPct <= -rules.fallenPct;
     const noHikes = spreadBp === null || spreadBp < rules.hikeSpreadBp;
     const oilOk = oilChangePct === null ? null : oilChangePct <= 0;
     const inflOk = core ? core.ann3 <= core.yoy + rules.inflSlackPp || core.ann3 <= rules.inflOkPct : null;
     const creditOk = hySpread === null ? null : hySpread < rules.creditStressPct;
     const stillFighting = out.at(-1)?.answer === 'fight' && spreadBp !== null && spreadBp >= rules.hikeExitBp;
+    const macroOk = oilOk !== false && inflOk !== false;
     let answer: BuyAnswer = 'hold';
     if (!fallen && (!noHikes || stillFighting)) answer = 'fight';
-    else if (fallen && oilOk !== false && inflOk !== false) answer = 'buy';
-    else if (fallen) answer = 'wait';
+    else if (fallenNow && !macroOk) answer = 'wait';
+    else if (fallen) answer = 'buy';
     out.push({
-      date, answer, spxFromHigh, ndxFromHigh, spreadBp, hawkCount, lastHawk: hawkRow?.last ?? null, hawkRecent,
+      date, answer, small: answer === 'buy' && (!macroOk || !noHikes), spxFromHigh, troughPct, troughDate, ndxFromHigh, spreadBp, hawkCount, lastHawk: hawkRow?.last ?? null, hawkRecent,
       oil, oilChangePct, coreMonth: core?.month ?? null, coreYoy: core?.yoy ?? null, core3m: core?.ann3 ?? null,
       unemployment: jobs.unemployment, claimsRisePct: jobs.claimsRisePct, hySpread,
       checks: { fallen, noHikes, oilOk, inflOk, jobsSoft: jobs.soft, creditOk },
@@ -611,6 +638,13 @@ export interface BuyText {
 
 const pctText = (value: number | null) => (value === null ? '—' : `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(1)}%`);
 
+/** 「标普 11/20 跌到 −11.6%，现在 −6.7%」；还在最低附近就只说现在 */
+function troughText(point: BuyPoint): string {
+  const now = `标普离一年高点 ${pctText(point.spxFromHigh)}，纳指 ${pctText(point.ndxFromHigh)}`;
+  if (point.troughPct === null || point.troughDate === null || point.troughDate === point.date || point.spxFromHigh === null || point.spxFromHigh - point.troughPct < 1) return now;
+  return `标普 ${point.troughDate.slice(5).replace('-', '/')} 跌到过 ${pctText(point.troughPct)}，现在反弹到 ${pctText(point.spxFromHigh)}（纳指 ${pctText(point.ndxFromHigh)}）`;
+}
+
 export function buyText(point: BuyPoint): BuyText {
   const fallenText = `标普离一年高点 ${pctText(point.spxFromHigh)}，纳指 ${pctText(point.ndxFromHigh)}`;
   const hikes = point.spreadBp === null ? '' : `市场押加息 ${Math.round(point.spreadBp)}bp（约 ${(point.spreadBp / 25).toFixed(1)} 次）`;
@@ -621,14 +655,26 @@ export function buyText(point: BuyPoint): BuyText {
         why: `${fallenText}——还没跌到 10%，市场就${hikes.replace('市场', '')}${point.hawkCount > 0 ? `，这一轮第 ${point.hawkCount} 次放鹰` : ''}`,
         action: '拿了利润先走：清掉 3 倍杠杆和期权，正股减仓。等市场真跌下来、美联储没理由再紧了，再按阶梯买回来',
       };
-    case 'buy':
+    case 'buy': {
+      const fell = troughText(point);
+      if (!point.small) {
+        return {
+          title: '不算作对：可以按阶梯买',
+          why: `${fell}——市场已经认输；油价没在涨、核心通胀没加速，美联储没理由再紧`,
+          action: '按分档阶梯分批买，别一次打满。买完拿住，别被每天的涨跌带着走',
+        };
+      }
+      const still = [
+        point.checks.oilOk === false ? `油价 3 个月 ${pctText(point.oilChangePct)}` : '',
+        point.checks.inflOk === false ? '核心通胀还在加速' : '',
+        point.checks.noHikes ? '' : `市场还押加息 ${Math.round(point.spreadBp ?? 0)}bp`,
+      ].filter(Boolean).join('、');
       return {
-        title: '不算作对：可以按阶梯买',
-        why: `${fallenText}——市场已经认输；油价没在涨、核心通胀没加速，美联储没理由再紧`,
-        action: point.checks.noHikes
-          ? '按分档阶梯分批买，别一次打满。买完拿住，别被每天的涨跌带着走'
-          : `可以开始按阶梯小额买：市场还押着加息 ${Math.round(point.spreadBp ?? 0)}bp，可能还有一跌，别一次打满`,
+        title: '已经跌过一轮，美联储的话起效了：可以小额买',
+        why: `${fell}；但${still}`,
+        action: '按阶梯小额买，不加杠杆、不买期权。美联储的理由还没完全消失，可能还有第二跌，留好子弹',
       };
+    }
     case 'wait': {
       const reasons = [point.checks.oilOk === false ? `油价 3 个月 ${pctText(point.oilChangePct)}` : '', point.checks.inflOk === false ? '核心通胀在加速' : ''].filter(Boolean).join('、');
       return {
@@ -644,6 +690,25 @@ export function buyText(point: BuyPoint): BuyText {
         action: '按规则不动：拿着的拿着，不追高、不抄底',
       };
   }
+}
+
+/** 实时指数（行情代理的 ^GSPC / ^NDX）；date = 美东日期 */
+export interface LiveIndexLevels {
+  date: string;
+  spx: number | null;
+  ndx: number | null;
+}
+
+/** FRED 收盘晚 1–2 天：把实时价当成「今天」接到标普 / 纳指序列后面（同一天就替换），只用来算现在离高点多少 */
+export function withLiveIndex(data: FedWatchData | null, live: LiveIndexLevels | null): FedWatchData | null {
+  if (!data || !live) return data;
+  const append = (rows: FredSeries | undefined, value: number | null): FredSeries | undefined => {
+    if (!rows?.length || value === null || !(value > 0)) return rows;
+    const lastDate = rows[rows.length - 1][0];
+    if (live.date < lastDate) return rows;
+    return [...(live.date === lastDate ? rows.slice(0, -1) : rows), [live.date, value]];
+  };
+  return { ...data, series: { ...data.series, SP500: append(data.series.SP500, live.spx), NASDAQ100: append(data.series.NASDAQ100, live.ndx) } };
 }
 
 /** 某天之后纳指实际走了多少（数据不够就是 null） */
@@ -734,14 +799,18 @@ export interface FedLadderNote {
  * 接到分档上：和美联储页同一个答案（现在买是不是在跟美联储作对）。
  *   · 恐慌档（第 2 档以上）：用户定的规则——恐慌就按阶梯分批买，不看加息；只有「先别急」时提醒小额。
  */
-export function fedLadderNote(answer: BuyAnswer | null | undefined, tier: number | null | undefined): FedLadderNote | null {
+export function fedLadderNote(point: Pick<BuyPoint, 'answer' | 'small'> | null | undefined, tier: number | null | undefined): FedLadderNote | null {
+  const answer = point?.answer;
   if (!answer || answer === 'hold') return null;
   const panic = tier != null && tier >= 2;
   if (answer === 'fight') {
-    return { level: 'fight', short: '现在买 = 跟美联储作对：没跌够还押加息', text: '现在买就是在跟美联储作对：标普还没跌到 10%，市场还押着加息。2017 年以来这种时候，之后 3 个月纳指 44% 会跌（在高位时 72%）。拿了利润先走，清掉 3 倍杠杆和期权，正股减仓' };
+    return { level: 'fight', short: '现在买 = 跟美联储作对：没跌过一轮还押加息', text: '现在买就是在跟美联储作对：标普 3 个月内没跌到过 10%，市场还押着加息。2017 年以来这种时候，之后 3 个月纳指一半会跌（在高位时 72%）。拿了利润先走，清掉 3 倍杠杆和期权，正股减仓' };
   }
   if (answer === 'wait') {
-    return { level: 'wait', short: '跌了但美联储还没理由停：先别急', text: panic ? '已经恐慌了，但油价 / 通胀还在给美联储加息的理由：按阶梯只买小额，别一次打满' : '市场跌了，但油价 / 通胀还在给美联储加息的理由——现在买还是在作对，先别急' };
+    return { level: 'wait', short: '跌了但美联储还没理由停：先别急', text: panic ? '已经恐慌了，但油价 / 通胀还在给美联储加息的理由：按阶梯只买小额，别一次打满' : '市场还在跌，油价 / 通胀还在给美联储加息的理由——现在买还是在作对，先别急' };
+  }
+  if (point?.small) {
+    return { level: 'buy', short: '跌过一轮了：可以小额买，不加杠杆', text: '已经跌过一轮，美联储的话起效了：可以按阶梯小额买，不加杠杆、不买期权。通胀 / 加息押注还没退，可能还有第二跌，留好子弹' };
   }
   return { level: 'buy', short: '不算跟美联储作对：可以按阶梯买', text: '不算跟美联储作对：市场已经认输，油价和通胀也没给美联储加息的理由。按分档阶梯分批买，别一次打满' };
 }

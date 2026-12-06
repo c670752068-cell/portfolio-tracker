@@ -129,9 +129,9 @@ function CheckRow({ ok, label, value, extra = false }: { ok: boolean | null; lab
 }
 
 function BuyVerdict({ point, label }: { point: BuyPoint; label: string }) {
-  const meta = ANSWER_META[point.answer];
+  const meta = point.small ? { ...ANSWER_META.buy, label: '小额买' } : ANSWER_META[point.answer];
   const text = buyText(point);
-  const stats = BUY_BACKTEST[point.answer];
+  const stats = point.small ? BUY_BACKTEST.buySmall : BUY_BACKTEST[point.answer];
   const c = point.checks;
   return (
     <div data-buy-answer={point.answer}>
@@ -145,7 +145,7 @@ function BuyVerdict({ point, label }: { point: BuyPoint; label: string }) {
       <p className="mt-1.5 text-xs text-ink-secondary">{text.why}</p>
       <p className="mt-2 rounded-xl bg-surface-overlay/70 px-3 py-2 text-sm font-semibold text-ink-primary">👉 {text.action}</p>
       <ul className="mt-2">
-        <CheckRow ok={c.fallen} label="市场已经认输（标普离高点 ≥ 10%）" value={`标普 ${signed(point.spxFromHigh, '%')}，纳指 ${signed(point.ndxFromHigh, '%')}`} />
+        <CheckRow ok={c.fallen} label="市场已经认输（3 个月内标普跌过 ≥ 10%）" value={`${point.troughDate && point.troughDate !== point.date && point.troughPct !== null ? `最深 ${signed(point.troughPct, '%')}（${point.troughDate.slice(5).replace('-', '/')}），` : ''}现在标普 ${signed(point.spxFromHigh, '%')}、纳指 ${signed(point.ndxFromHigh, '%')}`} />
         <CheckRow ok={c.noHikes} label="市场没在押加息" value={point.spreadBp === null ? '—' : `2 年期比政策利率 ${signed(point.spreadBp, 'bp')}（≈ ${(point.spreadBp / 25).toFixed(1)} 次）`} />
         <CheckRow ok={c.oilOk} label="油价没在涨" value={point.oil === null ? '—' : `WTI $${point.oil.toFixed(1)}，3 个月 ${signed(point.oilChangePct, '%')}`} />
         <CheckRow ok={c.inflOk} label="核心通胀没加速" value={point.coreYoy === null ? '—' : `核心 CPI 同比 ${point.coreYoy.toFixed(1)}%，近 3 个月年化 ${point.core3m?.toFixed(1)}%（${point.coreMonth}）`} />
@@ -244,8 +244,9 @@ function BuyCard({ data }: { data: FedWatchData }) {
           </div>
         )}
         <p className="mt-2 text-[11px] text-ink-muted">
-          规则：标普还没跌到 10% 但市场押加息 ≥ {BUY_RULES.hikeSpreadBp}bp → 在作对（回落到 {BUY_RULES.hikeExitBp}bp 以下才解除）；
-          标普跌了 ≥ {BUY_RULES.fallenPct}%、油价 3 个月没涨、核心通胀没加速 → 可以买；跌了但油价在涨或通胀在加速 → 先别急；其余不动。
+          规则：3 个月内标普没跌到过 {BUY_RULES.fallenPct}%、市场却押加息 ≥ {BUY_RULES.hikeSpreadBp}bp → 在作对（回落到 {BUY_RULES.hikeExitBp}bp 以下才解除）；
+          标普现在还在 −{BUY_RULES.fallenPct}% 以下、油价在涨或核心通胀在加速 → 先别急；3 个月内跌到过 {BUY_RULES.fallenPct}% 的其他情况 → 可以买
+          （反弹中但油价 / 通胀 / 加息押注还没退 → 只小额）；其余不动。
           「放鹰」= 2 年期国债一周涨 ≥ {BUY_RULES.hawkJumpBp}bp。回测 2017–2026，当参考，不当保证。
         </p>
       </details>
