@@ -7,6 +7,8 @@
 //   · 通胀拆解：这次是谁在推 CPI（能源 / 房租 / 工资 / 核心）。
 // 数据由服务器抓（deploy/fed-watch.mjs），这里只算。
 
+import type { EarningsCompany } from './catalysts';
+
 export type FredSeries = [string, number][];
 
 export interface MptHorizon {
@@ -42,6 +44,8 @@ export interface FedWatchData {
   mpt: { latest: MptSnapshot | null; weekAgo: MptSnapshot | null; monthAgo: MptSnapshot | null; history?: MptHistoryPoint[] } | null;
   /** 美联储官网的议息会议日程（end = 公布决议那天，美东下午 2 点） */
   fomc?: FomcMeeting[] | null;
+  /** 契机日历盯的几家大公司：过去的财报日 + 近两年日收盘（见 src/catalysts.ts） */
+  earnings?: Record<string, EarningsCompany> | null;
   errors: string[];
 }
 

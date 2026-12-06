@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  createFedWatchRoute, excelSerialDate, horizonExpectation, parseFomcCalendar, parseFredCsv, parseMptRows, parseMptWorkbook, parseTargetRange, readZipEntries,
+  EARNINGS_COMPANIES, createFedWatchRoute, excelSerialDate, horizonExpectation, parseEarningsFilings, parseFomcCalendar, parseFredCsv, parseYahooCloses, parseMptRows, parseMptWorkbook, parseTargetRange, readZipEntries,
 } from './fed-watch.mjs';
 
 // 全部是假数据
@@ -160,6 +160,33 @@ describe('美联储数据解析', () => {
   });
 });
 
+// 假的 SEC 提交记录：两次财报（第二次后面 10 天补了一份 2.02，算同一次）+ 一份不相干的 8-K
+function fakeSubmissions() {
+  return { filings: { recent: {
+    form: ['8-K', '8-K', '10-Q', '8-K', '8-K'],
+    items: ['2.02,9.01', '5.02', '', '2.02', '2.02,9.01'],
+    filingDate: ['2026-09-02', '2026-08-01', '2026-09-10', '2026-09-12', '2026-06-03'],
+  } } };
+}
+
+function fakeChart() {
+  const stamp = (date: string) => Date.parse(`${date}T14:30:00Z`) / 1000;
+  return { chart: { result: [{
+    timestamp: [stamp('2026-12-02'), stamp('2026-12-03'), stamp('2026-12-04')],
+    indicators: { quote: [{ close: [10, 11, 12] }], adjclose: [{ adjclose: [9.5, null, 11.456] }] },
+  }] } };
+}
+
+describe('财报日和日收盘', () => {
+  it('只认 8-K 的 2.02，45 天内补的算同一次', () => {
+    expect(parseEarningsFilings(fakeSubmissions())).toEqual(['2026-06-03', '2026-09-02']);
+    expect(parseEarningsFilings(null)).toEqual([]);
+  });
+  it('用复权收盘，空值跳过', () => {
+    expect(parseYahooCloses(fakeChart())).toEqual([['2026-12-02', 9.5], ['2026-12-04', 11.46]]);
+  });
+});
+
 describe('美联储接口', () => {
   const roots: string[] = [];
   afterEach(async () => {
@@ -178,10 +205,12 @@ describe('美联储接口', () => {
         return { ok: true, arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.length) } as Response;
       }
       if (url.includes('federalreserve.gov')) return { ok: true, text: async () => fakeCalendar() } as Response;
+      if (url.includes('sec.gov')) return { ok: true, json: async () => fakeSubmissions() } as Response;
+      if (url.includes('yahoo.com')) return { ok: true, json: async () => fakeChart() } as Response;
       return { ok: true, text: async () => 'observation_date,X\n2026-12-03,1.5\n' } as Response;
     };
     let clock = new Date('2026-12-05T00:00:00Z');
-    const sent: { status: number; body: { fed?: { series?: Record<string, unknown>; mpt?: unknown; fomc?: unknown[] } | null; error?: string } }[] = [];
+    const sent: { status: number; body: { fed?: { series?: Record<string, unknown>; mpt?: unknown; fomc?: unknown[]; earnings?: Record<string, unknown> } | null; error?: string } }[] = [];
     const handle = createFedWatchRoute({
       root,
       sendJson: (_res: unknown, status: number, body: unknown) => { sent.push({ status, body: body as (typeof sent)[number]['body'] }); },
@@ -199,6 +228,7 @@ describe('美联储接口', () => {
     expect(Object.keys(sent[0].body.fed?.series ?? {})).toContain('DGS2');
     expect(sent[0].body.fed?.mpt).toBeTruthy();
     expect(sent[0].body.fed?.fomc).toHaveLength(4);
+    expect(Object.keys(sent[0].body.fed?.earnings ?? {})).toEqual(Object.keys(EARNINGS_COMPANIES));
     const first = calls();
     tick(60 * 60_000);
     await get();

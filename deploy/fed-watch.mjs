@@ -2,7 +2,9 @@
 // 数据都是公开免费的：
 //   · FRED（圣路易斯联储）：国债收益率、政策利率区间、油价、标普 500、CPI 各分项、失业率、萨姆规则、失业金申请、高收益债利差；
 //   · 亚特兰大联储 Market Probability Tracker（由 CME 3 个月 SOFR 期权推算）：市场押注每个季度的利率、加息 / 降息概率；
-//   · 美联储官网议息会议日程（只取日期和是否带点阵图）。
+//   · 美联储官网议息会议日程（只取日期和是否带点阵图）；
+//   · 契机日历（2026-12-06）：几家大公司过去的财报日（SEC 8-K 第 2.02 项的提交日）+ 近两年日收盘（Yahoo），
+//     下次财报日、事件前涨了多少都在前端算。
 // 这里只负责抓数和缓存（6 小时），信号怎么算在前端 src/fedWatch.ts（方便测试、改规则）。
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -40,6 +42,23 @@ const fredUrl = (id, start) => `https://fred.stlouisfed.org/graph/fredgraph.csv?
 const USER_AGENT = 'Mozilla/5.0 (portfolio-tracker fed-watch)';
 export const FOMC_CALENDAR_URL = 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm';
 
+/** 契机日历里盯的财报：能带动大盘的几家（SEC 公司编号写死，省得每次下载 1MB 的对照表） */
+export const EARNINGS_COMPANIES = {
+  NVDA: { name: '英伟达', cik: '0001045810' },
+  AVGO: { name: '博通', cik: '0001730168' },
+  AAPL: { name: '苹果', cik: '0000320193' },
+  MSFT: { name: '微软', cik: '0000789019' },
+  GOOGL: { name: '谷歌', cik: '0001652044' },
+  AMZN: { name: '亚马逊', cik: '0001018724' },
+  META: { name: 'Meta', cik: '0001326801' },
+  TSLA: { name: '特斯拉', cik: '0001318605' },
+};
+// SEC 要求自动程序带一个能认出来的 User-Agent，泛泛的浏览器 UA 会被挡
+const SEC_USER_AGENT = 'portfolio-tracker-research/1.0 (research script)';
+const secSubmissionsUrl = (cik) => `https://data.sec.gov/submissions/CIK${cik}.json`;
+const yahooChartUrl = (symbol) => `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=2y&interval=1d`;
+
+const DAY_MS = 86_400_000;
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 const monthNumber = (text) => MONTHS[String(text).trim().slice(0, 3).toLowerCase()] ?? null;
 const isoDate = (year, month, day) => `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -66,6 +85,39 @@ export function parseFomcCalendar(html) {
     }
   });
   return meetings.sort((a, b) => a.end.localeCompare(b.end));
+}
+
+/**
+ * SEC 提交记录 → 财报日（8-K 里带 2.02「经营业绩」的提交日，通常就是发财报当天）。
+ * 同一季偶尔会补一份 2.02，离上一份不到 45 天的算同一次。
+ */
+export function parseEarningsFilings(submissions, { keep = 12 } = {}) {
+  const recent = submissions?.filings?.recent;
+  if (!recent?.form) return [];
+  const dates = recent.form
+    .map((form, i) => (form === '8-K' && String(recent.items?.[i] ?? '').split(',').includes('2.02') ? recent.filingDate?.[i] : null))
+    .filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date ?? ''))
+    .sort();
+  const out = [];
+  for (const date of dates) {
+    const last = out[out.length - 1];
+    if (last && Date.parse(date) - Date.parse(last) < 45 * DAY_MS) continue;
+    out.push(date);
+  }
+  return out.slice(-keep);
+}
+
+/** Yahoo 日线 → [[YYYY-MM-DD, 复权收盘]]（复权价，拆股不会变成假暴跌） */
+export function parseYahooCloses(body) {
+  const result = body?.chart?.result?.[0];
+  const stamps = result?.timestamp ?? [];
+  const closes = result?.indicators?.adjclose?.[0]?.adjclose ?? result?.indicators?.quote?.[0]?.close ?? [];
+  const rows = [];
+  stamps.forEach((stamp, i) => {
+    const value = closes[i];
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) rows.push([new Date(stamp * 1000).toISOString().slice(0, 10), Math.round(value * 100) / 100]);
+  });
+  return rows;
 }
 
 /** FRED 的 CSV：第一行表头，缺值是「.」 */
@@ -155,7 +207,6 @@ const MPT_FIELDS = {
   'Prob: hike': 'hike',
 };
 
-const DAY_MS = 86_400_000;
 const isoPlusDays = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 
 /**
@@ -304,6 +355,12 @@ async function fetchText(fetchImpl, url) {
   return response.text();
 }
 
+async function fetchJson(fetchImpl, url, userAgent = USER_AGENT) {
+  const response = await fetchImpl(url, { headers: { 'user-agent': userAgent }, signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
 async function fetchBuffer(fetchImpl, url) {
   const response = await fetchImpl(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(60_000) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -356,7 +413,19 @@ export async function refreshFedWatch({ fetchImpl = fetch, previous = null, now 
   } catch (error) {
     errors.push(`美联储日程：${errorText(error)}`);
   }
-  return { fetchedAt: now().toISOString(), series, mpt, fomc, errors };
+  // 一家一家抓（SEC 限速 10 次 / 秒，6 小时才抓一轮，不着急）；某家失败就沿用上一份
+  const earnings = { ...(previous?.earnings ?? {}) };
+  for (const [symbol, company] of Object.entries(EARNINGS_COMPANIES)) {
+    try {
+      const dates = parseEarningsFilings(await withRetry(() => fetchJson(fetchImpl, secSubmissionsUrl(company.cik), SEC_USER_AGENT), retryWaitMs));
+      const closes = parseYahooCloses(await withRetry(() => fetchJson(fetchImpl, yahooChartUrl(symbol)), retryWaitMs));
+      if (!dates.length || !closes.length) throw new Error('没有数据');
+      earnings[symbol] = { name: company.name, dates, closes };
+    } catch (error) {
+      errors.push(`${company.name}财报：${errorText(error)}`);
+    }
+  }
+  return { fetchedAt: now().toISOString(), series, mpt, fomc, earnings, errors };
 }
 
 async function readCache(root) {
@@ -380,7 +449,8 @@ export function createFedWatchRoute({ root, sendJson, fetchImpl = fetch, now = (
   let lastAttempt = 0;
   let inflight = null;
   // 缓存缺序列、缺押注历史或缺会议日程（例如新加了字段、上次没抓到）也算过期；失败后 15 分钟内不重试
-  const incomplete = (value) => !value.mpt?.history || !value.fomc?.length || Object.keys(FRED_SERIES).some((id) => !value.series?.[id]?.length);
+  const incomplete = (value) => !value.mpt?.history || !value.fomc?.length
+    || Object.keys(EARNINGS_COMPANIES).some((symbol) => !value.earnings?.[symbol]?.closes?.length) || Object.keys(FRED_SERIES).some((id) => !value.series?.[id]?.length);
   const stale = (value) => !value || +now() - Date.parse(value.fetchedAt) > FED_WATCH_TTL_MS
     || ((value.errors?.length > 0 || incomplete(value)) && +now() - lastAttempt > FAILED_RETRY_MS);
   async function load() {
