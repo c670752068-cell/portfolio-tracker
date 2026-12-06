@@ -404,128 +404,250 @@ export function expectationView(data: FedWatchData | null, rules = FED_RULES, ch
   return { date: last.date, horizons, shift, ndxFromHigh, ndxDate, topRisk: isTop(last), next, chart };
 }
 
-// ── 一句话结论：现在是风险还是机会（2026-12-06 用户要求：简单，回看任何一天都能说清楚）──
-//   · 美联储这边看「市场押未来 6 个月加 / 降多少」（亚特兰大联储押注）：≥ +25bp（至少一次加息）= 押加息；≤ −25bp = 押降息。
-//   · 市场这边看纳指 100 两个月（42 个交易日）涨跌 ±5%。
-//   · 押加息、市场没跌、离一年高点不到 8% → 风险（押加息越来越多市场还在涨 = 不太对）；
-//     市场跌了、但没在押加息 → 机会（押降息市场还在跌 = 不太对，拿住、按阶梯加）；其余中性。
-//   · 结论出来后至少保持 10 个交易日，不来回跳。
+// ── 现在买，是在跟美联储作对吗？（2026-12-06 用户要求：只回答这一个问题）──
+//   · 作对：标普还没从一年高点跌到 10%，市场却押着加息（2 年期比政策利率中值高 ≥ 25bp；回落到 15bp 以下才解除，不来回跳）→ 拿了利润先走。
+//   · 可以买：标普已经离高点 ≥ 10%（市场认输了），油价 3 个月没涨、核心通胀没加速（美联储没理由再紧）→ 按阶梯买。
+//   · 先别急：标普跌了 ≥ 10%，但油价在涨或通胀在加速 → 美联储还没理由停，现在买还是在作对。
+//   · 其余：不动。
+//   「放鹰」= 2 年期国债一周（5 个交易日）涨 ≥ 15bp（市场被美联储吓到、突然押更多加息）；同一轮里数第几次，只做提醒。
+//   就业变松、金融没出事只做参考（加分 / 警告），不改结论。
 
-export const REGIME_RULES = {
-  e6Bp: 25,
-  window: 42,
-  marketPct: 5,
-  /** 已经离高点超过这么多 %，就不再喊风险（跌下来了） */
-  riskMaxFromHighPct: 8,
-  holdDays: 10,
+export const BUY_RULES = {
+  fallenPct: 10,
+  hikeSpreadBp: 25,
+  /** 「作对」亮了以后，押注回落到这个以下才解除 */
+  hikeExitBp: 15,
+  hawkJumpBp: 15,
+  hawkJumpDays: 5,
+  /** 两次放鹰至少隔 15 个交易日，不重复数 */
+  hawkGapDays: 15,
+  /** 2 年期从这一轮高点回落 50bp，或半年（126 个交易日）没再放鹰 → 新一轮重新数 */
+  hawkResetBp: 50,
+  hawkResetDays: 126,
+  /** 最近一次放鹰在 3 个月（63 个交易日）内才提 */
+  hawkRecentDays: 63,
+  oilWindow: 63,
+  /** 核心 CPI 近 3 个月年化不超过同比 + 0.2 个百分点，或不超过 3%，算没加速 */
+  inflSlackPp: 0.2,
+  inflOkPct: 3,
+  joblessRisePp: 0.2,
+  claimsRisePct: 10,
+  /** 高收益债利差超过这个 = 金融在出事 */
+  creditStressPct: 6,
 } as const;
 
 /**
- * 回测：2023-03 ~ 2026-09 每天的结论 × 纳指 100 之后 63 个交易日（中位数）；worstDrop = 期间最大回撤的中位数。
- * 只有 3 年多、偏牛市，没有 2022 年那种一路加息一路跌的熊市。
+ * 回测：2017-06 ~ 2026-09 每天 × 纳指 100 之后 63 个交易日；worstDrop = 期间最大回撤的中位数。
+ * 「作对」里在高位（离高点 < 5%）的那部分更差：中位数 −6.3%、72% 会跌。
  */
-export const REGIME_BACKTEST = {
-  all: { days: 861, fwd3m: 5.9, downOdds: 23, worstDrop: -4.0 },
-  risk: { days: 77, fwd3m: -2.4, downOdds: 66, worstDrop: -8.1 },
-  neutral: { days: 620, fwd3m: 5.2, downOdds: 23, worstDrop: -3.9 },
-  opportunity: { days: 122, fwd3m: 14.3, downOdds: 2, worstDrop: -2.6 },
+export const BUY_BACKTEST = {
+  all: { days: 2328, fwd3m: 5.5, downOdds: 27, worstDrop: -4.0 },
+  fight: { days: 601, fwd3m: 1.8, downOdds: 44, worstDrop: -6.6 },
+  hold: { days: 1365, fwd3m: 6.3, downOdds: 19, worstDrop: -3.3 },
+  wait: { days: 134, fwd3m: -1.9, downOdds: 55, worstDrop: -11.3 },
+  buy: { days: 228, fwd3m: 14.7, downOdds: 11, worstDrop: -2.9 },
 } as const;
 
-export type RegimeLevel = 'risk' | 'opportunity' | 'neutral';
+/** 回测：2016–2026 共 53 次放鹰，按同一轮第几次分（纳指之后 3 个月） */
+export const HAWK_TURN_BACKTEST = [
+  { label: '第 1 次', events: 14, fwd3m: 12.0, downOdds: 14 },
+  { label: '第 2 次', events: 11, fwd3m: 6.6, downOdds: 18 },
+  { label: '第 3 次起', events: 28, fwd3m: 2.4, downOdds: 43 },
+] as const;
 
-export interface RegimePoint {
+export type BuyAnswer = 'fight' | 'buy' | 'wait' | 'hold';
+
+export interface HawkTurn {
   date: string;
-  level: RegimeLevel;
-  /** 当天单看的结论（没有 10 天保持） */
-  rawLevel: RegimeLevel;
-  fed: 'hawkish' | 'dovish' | 'flat';
-  market: 'up' | 'down' | 'flat';
-  e6: number | null;
-  /** 纳指两个月涨跌 % */
-  ndxChange: number | null;
-  ndxFromHigh: number | null;
-  ndx: number | null;
+  jumpBp: number;
+  nth: number;
 }
 
-export function regimeHistory(data: FedWatchData | null, rules = REGIME_RULES): RegimePoint[] {
-  const history = data?.mpt?.history ?? [];
-  const ndx = data?.series.NASDAQ100;
-  const out: RegimePoint[] = [];
-  let level: RegimeLevel | null = null;
-  let age = 0;
-  history.forEach((point, i) => {
-    const then = i >= rules.window ? history[i - rules.window] : null;
-    const nowValue = valueAt(ndx, point.date);
-    const thenValue = then ? valueAt(ndx, then.date) : null;
-    const ndxChange = nowValue !== null && thenValue ? (nowValue / thenValue - 1) * 100 : null;
-    const ndxFromHigh = fromHigh(ndx, point.date);
-    if (point.e6 === null || ndxChange === null) return;
-    const fed = point.e6 >= rules.e6Bp ? 'hawkish' : point.e6 <= -rules.e6Bp ? 'dovish' : 'flat';
-    const market = ndxChange >= rules.marketPct ? 'up' : ndxChange <= -rules.marketPct ? 'down' : 'flat';
-    const nearTop = ndxFromHigh !== null && ndxFromHigh >= -FED_RULES.nearHighPct && fed === 'hawkish';
-    const riskZone = ndxFromHigh !== null && ndxFromHigh > -rules.riskMaxFromHighPct;
-    const rawLevel: RegimeLevel = (fed === 'hawkish' && market !== 'down' && riskZone) || nearTop ? 'risk'
-      : market === 'down' && fed !== 'hawkish' ? 'opportunity' : 'neutral';
-    if (level === null || rawLevel === level) {
-      level = level ?? rawLevel;
-      age += 1;
-    } else if (level === 'neutral' || age >= rules.holdDays) {
-      level = rawLevel;
-      age = 0;
-    } else {
-      age += 1;
+/** 每个 2 年期交易日：这一轮已经放鹰几次、最近一次 */
+export function hawkTurns(dgs2: FredSeries | undefined, rules = BUY_RULES): { date: string; count: number; last: HawkTurn | null; sinceLast: number | null }[] {
+  const rows = dgs2 ?? [];
+  const out: { date: string; count: number; last: HawkTurn | null; sinceLast: number | null }[] = [];
+  let count = 0;
+  let peak: number | null = null;
+  let last: HawkTurn | null = null;
+  let lastIndex = -Infinity;
+  rows.forEach(([date, value], i) => {
+    const bpNow = value * 100;
+    if (peak !== null && (peak - bpNow >= rules.hawkResetBp || i - lastIndex > rules.hawkResetDays)) {
+      count = 0;
+      peak = null;
     }
-    out.push({ date: point.date, level, rawLevel, fed, market, e6: point.e6, ndxChange, ndxFromHigh, ndx: nowValue });
+    if (i >= rules.hawkJumpDays) {
+      const jump = bpNow - rows[i - rules.hawkJumpDays][1] * 100;
+      if (jump >= rules.hawkJumpBp && i - lastIndex >= rules.hawkGapDays) {
+        count += 1;
+        lastIndex = i;
+        last = { date, jumpBp: jump, nth: count };
+        peak = Math.max(peak ?? 0, bpNow);
+      }
+    }
+    if (peak !== null) peak = Math.max(peak, bpNow);
+    out.push({ date, count, last: count > 0 ? last : null, sinceLast: Number.isFinite(lastIndex) ? i - lastIndex : null });
   });
   return out;
 }
 
-export interface RegimeText {
+export interface BuyPoint {
+  date: string;
+  answer: BuyAnswer;
+  spxFromHigh: number | null;
+  ndxFromHigh: number | null;
+  spreadBp: number | null;
+  hawkCount: number;
+  lastHawk: HawkTurn | null;
+  /** 最近一次放鹰在 3 个月内 */
+  hawkRecent: boolean;
+  oil: number | null;
+  oilChangePct: number | null;
+  coreMonth: string | null;
+  coreYoy: number | null;
+  core3m: number | null;
+  unemployment: number | null;
+  claimsRisePct: number | null;
+  hySpread: number | null;
+  checks: { fallen: boolean; noHikes: boolean; oilOk: boolean | null; inflOk: boolean | null; jobsSoft: boolean | null; creditOk: boolean | null };
+  /** 纳指收盘（回看用） */
+  ndx: number | null;
+}
+
+const DAY = 86_400_000;
+const shiftDays = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY).toISOString().slice(0, 10);
+
+/** 月度数据当天能不能看到：月初 + lagDays 之后才公布 */
+function knownMonthly(rows: FredSeries | undefined, date: string, lagDays: number): FredSeries {
+  return (rows ?? []).filter(([month]) => shiftDays(month, lagDays) <= date);
+}
+
+/** 在 date 那天能看到的核心通胀：同比、近 3 个月年化（%） */
+function coreInflation(rows: FredSeries | undefined, date: string): { month: string; yoy: number; ann3: number } | null {
+  const known = knownMonthly(rows, date, 45);
+  if (known.length < 13) return null;
+  const last = known[known.length - 1];
+  return {
+    month: last[0].slice(0, 7),
+    yoy: (last[1] / known[known.length - 13][1] - 1) * 100,
+    ann3: ((last[1] / known[known.length - 4][1]) ** 4 - 1) * 100,
+  };
+}
+
+function jobsSnapshot(series: FedWatchData['series'], date: string, rules = BUY_RULES): { unemployment: number | null; claimsRisePct: number | null; soft: boolean | null } {
+  const un = knownMonthly(series.UNRATE, date, 36);
+  let unemployment: number | null = null;
+  let unRise: number | null = null;
+  if (un.length >= 13) {
+    unemployment = un[un.length - 1][1];
+    const avg3 = un.slice(-3).reduce((sum, [, v]) => sum + v, 0) / 3;
+    unRise = avg3 - Math.min(...un.slice(-13).map(([, v]) => v));
+  }
+  const claims = (series.ICSA ?? []).filter(([day]) => shiftDays(day, 5) <= date);
+  let claimsRisePct: number | null = null;
+  if (claims.length >= 56) {
+    const avg4 = (end: number) => claims.slice(end - 3, end + 1).reduce((sum, [, v]) => sum + v, 0) / 4;
+    const lastIndex = claims.length - 1;
+    let low = Infinity;
+    for (let j = lastIndex - 51; j <= lastIndex; j += 1) low = Math.min(low, avg4(j));
+    claimsRisePct = (avg4(lastIndex) / low - 1) * 100;
+  }
+  const soft = unRise === null && claimsRisePct === null ? null
+    : (unRise ?? 0) >= rules.joblessRisePp || (claimsRisePct ?? 0) >= rules.claimsRisePct;
+  return { unemployment, claimsRisePct, soft };
+}
+
+/** 标普交易日逐天算（从 from 起） */
+export function buyHistory(data: FedWatchData | null, from = '2026-01-01', rules = BUY_RULES): BuyPoint[] {
+  const series = data?.series;
+  const spx = series?.SP500;
+  if (!series || !spx?.length) return [];
+  const hawk = hawkTurns(series.DGS2, rules);
+  const out: BuyPoint[] = [];
+  spx.forEach(([date], i) => {
+    if (date < from) return;
+    const spxFromHigh = fromHigh(spx, date);
+    const ndxFromHigh = fromHigh(series.NASDAQ100, date);
+    const y2 = valueAt(series.DGS2, date);
+    const upper = valueAt(series.DFEDTARU, date);
+    const lower = valueAt(series.DFEDTARL, date);
+    const spreadBp = y2 !== null && upper !== null && lower !== null ? (y2 - (upper + lower) / 2) * 100 : null;
+    const hawkRow = [...hawk].reverse().find((row) => row.date <= date) ?? null;
+    const hawkCount = hawkRow?.count ?? 0;
+    const hawkRecent = hawkRow !== null && hawkRow.sinceLast !== null && hawkRow.sinceLast <= rules.hawkRecentDays;
+    const oil = valueAt(series.DCOILWTICO, date);
+    const oilThen = i >= rules.oilWindow ? valueAt(series.DCOILWTICO, spx[i - rules.oilWindow][0]) : null;
+    const oilChangePct = oil !== null && oilThen ? (oil / oilThen - 1) * 100 : null;
+    const core = coreInflation(series.CPILFESL, date);
+    const jobs = jobsSnapshot(series, date, rules);
+    const hySpread = valueAt(series.BAMLH0A0HYM2, date);
+    const fallen = spxFromHigh !== null && spxFromHigh <= -rules.fallenPct;
+    const noHikes = spreadBp === null || spreadBp < rules.hikeSpreadBp;
+    const oilOk = oilChangePct === null ? null : oilChangePct <= 0;
+    const inflOk = core ? core.ann3 <= core.yoy + rules.inflSlackPp || core.ann3 <= rules.inflOkPct : null;
+    const creditOk = hySpread === null ? null : hySpread < rules.creditStressPct;
+    const stillFighting = out.at(-1)?.answer === 'fight' && spreadBp !== null && spreadBp >= rules.hikeExitBp;
+    let answer: BuyAnswer = 'hold';
+    if (!fallen && (!noHikes || stillFighting)) answer = 'fight';
+    else if (fallen && oilOk !== false && inflOk !== false) answer = 'buy';
+    else if (fallen) answer = 'wait';
+    out.push({
+      date, answer, spxFromHigh, ndxFromHigh, spreadBp, hawkCount, lastHawk: hawkRow?.last ?? null, hawkRecent,
+      oil, oilChangePct, coreMonth: core?.month ?? null, coreYoy: core?.yoy ?? null, core3m: core?.ann3 ?? null,
+      unemployment: jobs.unemployment, claimsRisePct: jobs.claimsRisePct, hySpread,
+      checks: { fallen, noHikes, oilOk, inflOk, jobsSoft: jobs.soft, creditOk },
+      ndx: valueAt(series.NASDAQ100, date),
+    });
+  });
+  return out;
+}
+
+export interface BuyText {
   title: string;
-  detail: string;
+  why: string;
   action: string;
-  /** 押注和股价走反了 */
-  divergence: boolean;
 }
 
-const bp = (value: number | null) => (value === null ? '—' : `${value > 0 ? '+' : ''}${Math.round(value)}bp`);
-const pct = (value: number | null) => (value === null ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(1)}%`);
-const hikes = (value: number) => (Math.abs(value) / 25).toFixed(1).replace(/\.0$/, '');
+const pctText = (value: number | null) => (value === null ? '—' : `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(1)}%`);
 
-export function regimeText(point: RegimePoint): RegimeText {
-  const e6 = point.e6 ?? 0;
-  const fedText = point.fed === 'hawkish' ? `市场押未来半年加息 ${bp(e6)}（约 ${hikes(e6)} 次）`
-    : point.fed === 'dovish' ? `市场押未来半年降息 ${bp(e6)}（约 ${hikes(e6)} 次）` : `市场押未来半年利率基本不动（${bp(e6)}）`;
-  const detail = `${fedText}，纳指两个月 ${pct(point.ndxChange)}，离一年高点 ${pct(point.ndxFromHigh)}`;
-  if (point.level === 'risk') {
-    const up = point.market === 'up';
-    return {
-      title: up ? '风险：押加息，市场还在涨——不太对' : '风险：市场在押加息，股价还没反应',
-      detail,
-      action: '别追高。清掉 3 倍杠杆和期权，正股考虑减仓；等跌下来到恐慌档，再按阶梯买回来',
-      divergence: up,
-    };
+export function buyText(point: BuyPoint): BuyText {
+  const fallenText = `标普离一年高点 ${pctText(point.spxFromHigh)}，纳指 ${pctText(point.ndxFromHigh)}`;
+  const hikes = point.spreadBp === null ? '' : `市场押加息 ${Math.round(point.spreadBp)}bp（约 ${(point.spreadBp / 25).toFixed(1)} 次）`;
+  switch (point.answer) {
+    case 'fight':
+      return {
+        title: '是，现在买就是在跟美联储作对',
+        why: `${fallenText}——还没跌到 10%，市场就${hikes.replace('市场', '')}${point.hawkCount > 0 ? `，这一轮第 ${point.hawkCount} 次放鹰` : ''}`,
+        action: '拿了利润先走：清掉 3 倍杠杆和期权，正股减仓。等市场真跌下来、美联储没理由再紧了，再按阶梯买回来',
+      };
+    case 'buy':
+      return {
+        title: '不算作对：可以按阶梯买',
+        why: `${fallenText}——市场已经认输；油价没在涨、核心通胀没加速，美联储没理由再紧`,
+        action: point.checks.noHikes
+          ? '按分档阶梯分批买，别一次打满。买完拿住，别被每天的涨跌带着走'
+          : `可以开始按阶梯小额买：市场还押着加息 ${Math.round(point.spreadBp ?? 0)}bp，可能还有一跌，别一次打满`,
+      };
+    case 'wait': {
+      const reasons = [point.checks.oilOk === false ? `油价 3 个月 ${pctText(point.oilChangePct)}` : '', point.checks.inflOk === false ? '核心通胀在加速' : ''].filter(Boolean).join('、');
+      return {
+        title: '市场跌了，但美联储还没理由停——先别急',
+        why: `${fallenText}，但${reasons}`,
+        action: '现在买还是在跟美联储作对。等油价和通胀转头，或者到了恐慌档再按阶梯小额买',
+      };
+    }
+    default:
+      return {
+        title: '没在作对，但也还不是买点',
+        why: `${fallenText}${hikes ? `；${hikes}` : ''}`,
+        action: '按规则不动：拿着的拿着，不追高、不抄底',
+      };
   }
-  if (point.level === 'opportunity') {
-    const dovish = point.fed === 'dovish';
-    return {
-      title: dovish ? '机会：押降息，市场却在跌——不太对' : '机会：跌了，但不是加息押注造成的',
-      detail,
-      action: '跌不是因为利率。拿住筹码别割肉，按分档阶梯分批加，别一次打满',
-      divergence: dovish,
-    };
-  }
-  if (point.fed === 'hawkish' && (point.market === 'down' || (point.ndxFromHigh ?? 0) <= -REGIME_RULES.riskMaxFromHighPct)) {
-    return { title: '中性：跌得有原因——市场在消化加息', detail, action: '这不是背离。别提前抄底，也别恐慌卖；等恐慌档再按阶梯买', divergence: false };
-  }
-  if (point.fed === 'dovish' && point.market !== 'down') {
-    return { title: '中性偏顺：押降息，市场在涨', detail, action: '拿着就好，别因为顺风去加杠杆', divergence: false };
-  }
-  return { title: '中性：没有明显信号', detail, action: '没信号就不动', divergence: false };
 }
 
-/** 某天给出结论后，纳指实际走了多少（数据不够就是 null） */
-export function regimeOutcome(points: RegimePoint[], date: string): { month1: number | null; month3: number | null; worstDrop: number | null } {
+/** 某天之后纳指实际走了多少（数据不够就是 null） */
+export function buyOutcome(points: BuyPoint[], date: string): { month1: number | null; month3: number | null; worstDrop: number | null } {
   const i = points.findIndex((point) => point.date >= date);
   const base = i >= 0 ? points[i].ndx : null;
   if (i < 0 || base === null) return { month1: null, month3: null, worstDrop: null };
@@ -579,6 +701,8 @@ export interface FedView {
   oil: OilBase | null;
   pricing: MarketPricing | null;
   expectation: ExpectationView | null;
+  /** 现在买，是在跟美联储作对吗 */
+  buy: BuyPoint | null;
 }
 
 export function buildFedView(data: FedWatchData | null, rules = FED_RULES): FedView | null {
@@ -596,30 +720,28 @@ export function buildFedView(data: FedWatchData | null, rules = FED_RULES): FedV
   if (pricingCuts) cutKind = recession.level === 'recession' ? 'recession' : recession.level === 'watch' ? 'unclear' : 'preventive';
   const inflation = inflationBreakdown(data.series, rules);
   const drivers = inflation.filter((row) => row.pushing).map((row) => row.label);
-  return { asOf: rate?.date ?? null, rate, history, strongSince, recession, cutKind, inflation, drivers, oil: oilBaseEffect(data.series.DCOILWTICO), pricing, expectation: expectationView(data, rules) };
+  return { asOf: rate?.date ?? null, rate, history, strongSince, recession, cutKind, inflation, drivers, oil: oilBaseEffect(data.series.DCOILWTICO), pricing, expectation: expectationView(data, rules), buy: buyHistory(data, shiftDays(rate?.date ?? '2026-01-01', -10)).at(-1) ?? null };
 }
 
 export interface FedLadderNote {
-  level: 'top' | 'strong' | 'headwind' | 'panic';
+  level: BuyAnswer;
   text: string;
+  /** 两侧警示栏用的短句 */
+  short: string;
 }
 
 /**
- * 接到分档上：只在利率逆风 / 强逆风 / 见顶风险时说话。
- *   · 第 0 / 1 档：本来就不让加杠杆。见顶风险（高位 + 还押加息，2026-12-05 用户要求）：清掉杠杆和期权、正股考虑减仓或清仓；
- *     强逆风：提示减手里的 3 倍和期权（不强制）。
- *   · 第 2 档以上（恐慌）：用户定的规则——恐慌就按阶梯分批买，不管加息。
+ * 接到分档上：和美联储页同一个答案（现在买是不是在跟美联储作对）。
+ *   · 恐慌档（第 2 档以上）：用户定的规则——恐慌就按阶梯分批买，不看加息；只有「先别急」时提醒小额。
  */
-export function fedLadderNote(light: RateLight | null | undefined, tier: number | null | undefined, topRisk = false): FedLadderNote | null {
-  if (light !== 'strong' && light !== 'headwind' && !topRisk) return null;
-  if (tier != null && tier >= 2) {
-    return { level: 'panic', text: '利率还是逆风，但已经恐慌了：按分档阶梯分批买，不看加息；加息周期里的熊市常跌好几轮，别一次打满' };
+export function fedLadderNote(answer: BuyAnswer | null | undefined, tier: number | null | undefined): FedLadderNote | null {
+  if (!answer || answer === 'hold') return null;
+  const panic = tier != null && tier >= 2;
+  if (answer === 'fight') {
+    return { level: 'fight', short: '现在买 = 跟美联储作对：没跌够还押加息', text: '现在买就是在跟美联储作对：标普还没跌到 10%，市场还押着加息。2017 年以来这种时候，之后 3 个月纳指 44% 会跌（在高位时 72%）。拿了利润先走，清掉 3 倍杠杆和期权，正股减仓' };
   }
-  if (topRisk) {
-    return { level: 'top', text: '见顶风险：纳指在高位，市场还押着 6 个月内再加息——就算只加 25bp 也是风险。2023 和 2026 年出现的 4 次，之后半年内纳指都回撤了 6%–18%。清掉 3 倍杠杆和期权，正股考虑减仓或清仓，等恐慌档再按阶梯买回来' };
+  if (answer === 'wait') {
+    return { level: 'wait', short: '跌了但美联储还没理由停：先别急', text: panic ? '已经恐慌了，但油价 / 通胀还在给美联储加息的理由：按阶梯只买小额，别一次打满' : '市场跌了，但油价 / 通胀还在给美联储加息的理由——现在买还是在作对，先别急' };
   }
-  if (light === 'strong') {
-    return { level: 'strong', text: '利率强逆风：市场这一个月突然押更多加息，历史上接下来 3 个月纳指中位数 −4.4%。不加任何杠杆，手里的 3 倍杠杆和期权考虑先减' };
-  }
-  return { level: 'headwind', text: '利率逆风：市场在押加息。这一档本来就不加杠杆，别手痒' };
+  return { level: 'buy', short: '不算跟美联储作对：可以按阶梯买', text: '不算跟美联储作对：市场已经认输，油价和通胀也没给美联储加息的理由。按分档阶梯分批买，别一次打满' };
 }

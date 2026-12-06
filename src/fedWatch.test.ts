@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   beijingTime, buildFedView, expectationView, fedLadderNote, fomcReleaseAt, inflationBreakdown, marketPricing, meetingReaction, meetingsAround,
-  oilBaseEffect, rateHistory, recessionCheck, regimeHistory, regimeOutcome, regimeText, valueAt,
-  type FedWatchData, type FredSeries, type RegimePoint,
+  buyHistory, buyOutcome, buyText, hawkTurns, oilBaseEffect, rateHistory, recessionCheck, valueAt,
+  type BuyPoint, type FedWatchData, type FredSeries,
 } from './fedWatch';
 
 // 全部是假数据
@@ -135,18 +135,6 @@ describe('市场押注', () => {
   });
 });
 
-describe('接到分档上', () => {
-  it('第 0/1 档强逆风：提示减杠杆；逆风：别手痒；恐慌档：照阶梯买；中性：不说话', () => {
-    expect(fedLadderNote('strong', 1)?.level).toBe('strong');
-    expect(fedLadderNote('strong', 0)?.text).toContain('考虑先减');
-    expect(fedLadderNote('headwind', 1)?.level).toBe('headwind');
-    expect(fedLadderNote('strong', 2)?.level).toBe('panic');
-    expect(fedLadderNote('strong', 3)?.text).toContain('不看加息');
-    expect(fedLadderNote('neutral', 1)).toBeNull();
-    expect(fedLadderNote('tailwind', 0)).toBeNull();
-  });
-});
-
 describe('提前看：押注怎么变 + 见顶风险', () => {
   /** 每天一行押注；纳指同一天的值 */
   function data(points: { e6: number; ndx: number }[], latestWindows?: { now: number; monthAgo: number }): FedWatchData {
@@ -185,70 +173,89 @@ describe('提前看：押注怎么变 + 见顶风险', () => {
     const view = expectationView(data(Array.from({ length: 22 }, () => ({ e6: 30, ndx: 100 })), { now: 25, monthAgo: 50 }));
     expect(view?.next).toMatchObject({ start: '2026-12-16', now: 25, monthAgo: 50 });
   });
-
-  it('见顶风险时分档提示清杠杆、正股考虑减；恐慌档照阶梯买', () => {
-    expect(fedLadderNote('neutral', 0, true)?.level).toBe('top');
-    expect(fedLadderNote('strong', 1, true)?.text).toContain('正股考虑减仓或清仓');
-    expect(fedLadderNote('neutral', 2, true)?.level).toBe('panic');
-  });
 });
 
-describe('一句话结论：风险还是机会', () => {
-  /** 每天一行：6 个月押注 + 纳指；纳指从 100 起按给的值 */
-  function regimeData(points: { e6: number; ndx: number }[]): FedWatchData {
-    const dates = days(points.length, '2026-01-01');
+describe('现在买，是在跟美联储作对吗', () => {
+  const START = '2025-01-01';
+  /**
+   * 造一段每天的数据：标普 / 纳指按 spx(i)，2 年期按 y2(i)，政策利率 3.75–4.00（中值 3.875），
+   * 油价按 oil(i)，核心 CPI 每月按 coreMonthly 涨（默认 0.2%/月 ≈ 2.4% 同比，没加速）。
+   */
+  function makeData(n: number, { spx, y2, oil = () => 70, coreMonthly = () => 0.002 }: { spx: (i: number) => number; y2: (i: number) => number; oil?: (i: number) => number; coreMonthly?: (i: number) => number }): FedWatchData {
+    const dates = days(n, START);
     return {
-      fetchedAt: '', errors: [],
-      series: { NASDAQ100: dates.map((date, i) => [date, points[i].ndx]) },
-      mpt: { latest: null, weekAgo: null, monthAgo: null, history: dates.map((date, i) => ({ date, midBp: 387.5, e3: null, e6: points[i].e6, e12: null })) },
+      fetchedAt: '', errors: [], mpt: null,
+      series: {
+        SP500: dates.map((date, i) => [date, spx(i)]),
+        NASDAQ100: dates.map((date, i) => [date, spx(i) * 4]),
+        DGS2: dates.map((date, i) => [date, y2(i)]),
+        DFEDTARU: [['2024-01-01', 4]],
+        DFEDTARL: [['2024-01-01', 3.75]],
+        DCOILWTICO: dates.map((date, i) => [date, oil(i)]),
+        CPILFESL: monthly(48, 300, coreMonthly).map(([date, value]) => [date.replace(/^2025/, '2023').replace(/^2026/, '2024').replace(/^2027/, '2025').replace(/^2028/, '2026'), value] as [string, number]),
+      },
     };
   }
-  const run = (n: number, e6: (i: number) => number, ndx: (i: number) => number) => Array.from({ length: n }, (_, i) => ({ e6: e6(i), ndx: ndx(i) }));
+  const last = (data: FedWatchData) => buyHistory(data, '2025-12-01').at(-1) as BuyPoint;
 
-  it('押加息 + 两个月涨 ≥ 5% + 在高位 → 风险，标「不太对」', () => {
-    const points = regimeHistory(regimeData(run(60, () => 50, (i) => 100 + i * 0.2)));
-    const last = points.at(-1);
-    expect(last?.level).toBe('risk');
-    expect(last?.market).toBe('up');
-    expect(regimeText(last as RegimePoint)).toMatchObject({ divergence: true });
-    expect(regimeText(last as RegimePoint).title).toContain('不太对');
+  it('还没跌到 10%，市场押加息 ≥ 25bp → 在作对，拿了利润先走', () => {
+    const point = last(makeData(400, { spx: () => 100, y2: () => 4.4 }));
+    expect(point.answer).toBe('fight');
+    expect(point.spreadBp).toBeCloseTo(52.5);
+    expect(buyText(point).action).toContain('拿了利润先走');
   });
 
-  it('押降息 + 两个月跌 ≥ 5% → 机会，标「不太对」；没押加息只是跌也是机会', () => {
-    const dovish = regimeHistory(regimeData(run(60, () => -40, (i) => 100 - i * 0.2))).at(-1) as RegimePoint;
-    expect(dovish.level).toBe('opportunity');
-    expect(regimeText(dovish).divergence).toBe(true);
-    const flat = regimeHistory(regimeData(run(60, () => 0, (i) => 100 - i * 0.2))).at(-1) as RegimePoint;
-    expect(flat.level).toBe('opportunity');
-    expect(regimeText(flat).divergence).toBe(false);
+  it('跌了 ≥ 10% + 油价没涨 + 核心通胀没加速 → 可以买；还押着加息就提醒小额', () => {
+    const calm = last(makeData(400, { spx: (i) => (i < 300 ? 100 : 85), y2: () => 3.8 }));
+    expect(calm.answer).toBe('buy');
+    expect(calm.checks).toMatchObject({ fallen: true, noHikes: true, oilOk: true, inflOk: true });
+    const hikes = last(makeData(400, { spx: (i) => (i < 300 ? 100 : 85), y2: () => 4.4 }));
+    expect(hikes.answer).toBe('buy');
+    expect(buyText(hikes).action).toContain('小额');
   });
 
-  it('押加息 + 在跌 → 中性（跌得有原因，等恐慌档）；离高点超过 8% 不再喊风险', () => {
-    const falling = regimeHistory(regimeData(run(60, () => 60, (i) => 100 - i * 0.2))).at(-1) as RegimePoint;
-    expect(falling.level).toBe('neutral');
-    expect(regimeText(falling).title).toContain('消化加息');
-    // 先从 100 跌到 85，再横着：两个月涨跌不到 5%，但离高点 −15%
-    const deep = regimeHistory(regimeData(run(120, () => 60, (i) => (i < 40 ? 100 - i * 0.375 : 85)))).at(-1) as RegimePoint;
-    expect(deep.market).toBe('flat');
-    expect(deep.level).toBe('neutral');
+  it('跌了 ≥ 10% 但油价在涨或核心通胀在加速 → 先别急', () => {
+    const oil = last(makeData(400, { spx: (i) => (i < 300 ? 100 : 85), y2: () => 3.8, oil: (i) => 60 + i * 0.1 }));
+    expect(oil.answer).toBe('wait');
+    expect(buyText(oil).why).toContain('油价');
+    // 最后几个已公布的月份（2025-09 起）核心 CPI 每月涨 0.6%（年化 7%+）
+    const core = last(makeData(400, { spx: (i) => (i < 300 ? 100 : 85), y2: () => 3.8, coreMonthly: (i) => (i >= 32 ? 0.006 : 0.002) }));
+    expect(core.checks.inflOk).toBe(false);
+    expect(core.answer).toBe('wait');
   });
 
-  it('风险 / 机会出现后至少保持 10 个交易日，中性可以马上变', () => {
-    // 第 42 天起能算（风险），第 46 天押注突然归零：风险才亮了 4 天，要撑到满 10 天再变中性
-    const points = regimeHistory(regimeData(run(80, (i) => (i < 46 ? 50 : 0), (i) => 100 + i * 0.2)));
-    expect(points[0].level).toBe('risk');
-    expect(points[4].rawLevel).toBe('neutral');
-    expect(points[4].level).toBe('risk');
-    expect(points[9].level).toBe('risk');
-    expect(points[10].level).toBe('neutral');
+  it('押加息从 25bp 以上回落到 15–25bp：还算作对；跌破 15bp 才解除', () => {
+    const data = makeData(400, { spx: () => 100, y2: (i) => (i < 380 ? 4.2 : i < 390 ? 4.07 : 3.95) });
+    const points = buyHistory(data, '2025-12-01');
+    const at = (i: number) => points.find((point) => point.date === days(400, START)[i]) as BuyPoint;
+    expect(at(379).answer).toBe('fight');
+    expect(at(385).spreadBp).toBeCloseTo(19.5);
+    expect(at(385).answer).toBe('fight');
+    expect(at(395).answer).toBe('hold');
+  });
+
+  it('放鹰：2 年期一周涨 ≥ 15bp 算一次，隔 15 天以上才算下一次；同一轮里往上数', () => {
+    const y2: FredSeries = days(60, START).map((date, i) => [date, i < 10 ? 4 : i < 30 ? 4.2 : 4.4]);
+    const rows = hawkTurns(y2);
+    expect(rows.at(-1)?.count).toBe(2);
+    expect(rows.at(-1)?.last).toMatchObject({ date: days(60, START)[30], nth: 2 });
+    // 第 10 天起连涨几天，只算一次
+    expect(rows[14].count).toBe(1);
+  });
+
+  it('接到分档上：作对 → 清杠杆；可以买 → 按阶梯；先别急在恐慌档 → 小额；不动不说话', () => {
+    expect(fedLadderNote('fight', 0)?.text).toContain('拿了利润先走');
+    expect(fedLadderNote('buy', 2)?.level).toBe('buy');
+    expect(fedLadderNote('wait', 3)?.text).toContain('小额');
+    expect(fedLadderNote('hold', 1)).toBeNull();
+    expect(fedLadderNote(null, 1)).toBeNull();
   });
 
   it('回看某天：之后 1 / 3 个月纳指走了多少', () => {
-    const points = regimeHistory(regimeData(run(150, () => 0, (i) => 100 + i)));
-    const outcome = regimeOutcome(points, points[0].date);
+    const points = buyHistory(makeData(500, { spx: (i) => 100 + i * 0.1, y2: () => 3.8 }), '2025-12-01');
+    const outcome = buyOutcome(points, points[0].date);
     expect(outcome.month1).toBeCloseTo(((points[21].ndx as number) / (points[0].ndx as number) - 1) * 100);
-    expect(outcome.worstDrop).toBeCloseTo(0);
-    expect(regimeOutcome(points, points.at(-1)?.date as string).month3).toBeNull();
+    expect(buyOutcome(points, points.at(-1)?.date as string).month3).toBeNull();
   });
 });
 
