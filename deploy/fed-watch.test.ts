@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  createFedWatchRoute, excelSerialDate, parseFredCsv, parseMptRows, parseMptWorkbook, parseTargetRange, readZipEntries,
+  createFedWatchRoute, excelSerialDate, horizonExpectation, parseFredCsv, parseMptRows, parseMptWorkbook, parseTargetRange, readZipEntries,
 } from './fed-watch.mjs';
 
 // 全部是假数据
@@ -94,6 +94,44 @@ describe('美联储数据解析', () => {
     expect(result?.monthAgo?.date).toBe('2026-11-01');
   });
 
+  it('固定期限押注：窗口均值放在窗口中点，中间线性插值，减政策利率中值', () => {
+    // 窗口中点：2027-01-30（430）、2027-05-01（460）
+    const windows = [{ start: '2026-12-16', mean: 430 }, { start: '2027-03-17', mean: 460 }];
+    expect(horizonExpectation(windows, '2026-12-01', 387.5, 1)).toBeCloseTo(42.5);
+    // 2026-12-01 + 3 个月 ≈ 2027-03-02，在两个中点之间
+    const e3 = horizonExpectation(windows, '2026-12-01', 387.5, 3) as number;
+    expect(e3).toBeGreaterThan(42.5);
+    expect(e3).toBeLessThan(72.5);
+    expect(horizonExpectation(windows, '2026-12-01', 387.5, 12)).toBeNull();
+  });
+
+  it('history：每天一行 3/6/12 个月押注', () => {
+    const rows: [string, string, string, string, string][] = [
+      ['2026-12-03', String(MAR_2027 - 91), '375bps - 400bps', 'Rate: mean', '430'],
+      ['2026-12-03', String(MAR_2027), '375bps - 400bps', 'Rate: mean', '460'],
+    ];
+    const result = parseMptRows(rows);
+    expect(result?.history).toHaveLength(1);
+    expect(result?.history[0]).toMatchObject({ date: '2026-12-03', midBp: 387.5 });
+    expect(result?.history[0].e3).toBeGreaterThan(40);
+  });
+
+  it('按小块从尾巴往前读：跨块的行不丢；很早的日子只留均值；超过 keepDays 的不读', () => {
+    const rows: [string, number, string, string, string][] = [];
+    const dates = ['2025-01-02', '2026-09-01', '2026-11-20', '2026-12-01', '2026-12-03'];
+    for (const date of dates) {
+      rows.push([date, MAR_2027, '375bps - 400bps', 'Rate: mean', '450']);
+      rows.push([date, MAR_2027, '375bps - 400bps', 'Prob: hike', '80']);
+      rows.push([date, MAR_2027, '375bps - 400bps', 'Prob: 400bps - 425bps', '5']);
+    }
+    const result = parseMptWorkbook(fakeXlsx(rows), { keepDays: 200, fullDays: 20, chunkBytes: 300 });
+    expect(result?.history.map((point) => point.date)).toEqual(['2026-09-01', '2026-11-20', '2026-12-01', '2026-12-03']);
+    expect(result?.latest?.horizons[0]).toMatchObject({ mean: 450, hike: 80 });
+    // 一个月前落在 2026-09-01：早于 fullDays，只留了均值、没有概率
+    expect(result?.monthAgo?.date).toBe('2026-09-01');
+    expect(result?.monthAgo?.horizons[0]).toMatchObject({ mean: 450, hike: null });
+  });
+
   it('读 xlsx（zip + 共享字符串 + 按名字找 DATA 表）', () => {
     const buffer = fakeXlsx([
       ['2026-12-03', MAR_2027, '375bps - 400bps', 'Rate: mean', ' 455.5'],
@@ -146,6 +184,19 @@ describe('美联储接口', () => {
     tick(60 * 60_000);
     await get();
     expect(calls()).toBe(first);
+  });
+
+  it('缓存缺字段（旧版本存的）就重新抓', async () => {
+    const { handle, get, sent, calls, tick } = await setup();
+    await get();
+    const first = calls();
+    // 模拟旧缓存：去掉押注历史（sendJson 拿到的就是缓存对象本身）
+    const cached = sent[0].body.fed as { mpt?: { history?: unknown } };
+    if (cached.mpt) delete cached.mpt.history;
+    tick(16 * 60_000);
+    await get();
+    await handle.settled();
+    expect(calls()).toBeGreaterThan(first);
   });
 
   it('抓不到又没有旧数据：返回 fed=null 和错误，不崩', async () => {

@@ -154,7 +154,7 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
           ))}
         </div>
         {fedNote && (
-          <p className={`mt-2 rounded-xl px-3 py-2 text-xs font-bold md:text-sm ${fedNote.level === 'strong' ? 'bg-loss/10 text-loss' : fedNote.level === 'panic' ? 'bg-buy/10 text-buy' : 'bg-trim/10 text-trim'}`} data-fed-note={fedNote.level}>
+          <p className={`mt-2 rounded-xl px-3 py-2 text-xs font-bold md:text-sm ${fedNote.level === 'top' ? 'alert-pulse bg-loss text-white' : fedNote.level === 'strong' ? 'bg-loss/10 text-loss' : fedNote.level === 'panic' ? 'bg-buy/10 text-buy' : 'bg-trim/10 text-trim'}`} data-fed-note={fedNote.level}>
             🏦 {fedNote.text}
           </p>
         )}

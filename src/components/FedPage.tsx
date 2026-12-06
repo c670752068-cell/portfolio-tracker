@@ -4,7 +4,8 @@ import {
   CartesianGrid, Legend, Line, LineChart, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import {
-  FED_BACKTEST, FED_RULES, RATE_LIGHT_META, type FedLadderNote, type FedView, type FedWatchData, type RateLight,
+  EXPECTATION_BACKTEST, FED_BACKTEST, FED_RULES, RATE_LIGHT_META, type ExpectationShift, type ExpectationView, type FedLadderNote,
+  type FedView, type FedWatchData, type RateLight,
 } from '../fedWatch';
 
 const TONE_CLASS: Record<string, string> = {
@@ -72,7 +73,7 @@ function RateHero({ view, note }: { view: FedView; note: FedLadderNote | null })
         下跌的概率 <b>{stats.downOdds}%</b>，中途最大回撤中位数 <b className="text-loss">{stats.worstDrop.toFixed(1)}%</b>。
       </p>
       {note && (
-        <p className={`mt-2 rounded-xl px-3 py-2 text-sm font-bold ${note.level === 'strong' ? 'bg-loss/10 text-loss' : note.level === 'panic' ? 'bg-buy/10 text-buy' : 'bg-trim/10 text-trim'}`} data-fed-ladder-note={note.level}>
+        <p className={`mt-2 rounded-xl px-3 py-2 text-sm font-bold ${note.level === 'top' ? 'alert-pulse bg-loss text-white' : note.level === 'strong' ? 'bg-loss/10 text-loss' : note.level === 'panic' ? 'bg-buy/10 text-buy' : 'bg-trim/10 text-trim'}`} data-fed-ladder-note={note.level}>
           {note.text}
         </p>
       )}
@@ -87,6 +88,107 @@ function Stat({ label, value, sub, warn = false }: { label: string; value: strin
       <p className={`text-lg font-bold tabular-nums ${warn ? 'text-loss' : 'text-ink-primary'}`}>{value}</p>
       <p className="text-[10px] leading-snug text-ink-muted">{sub}</p>
     </div>
+  );
+}
+
+const SHIFT_META: Record<ExpectationShift, { label: string; cls: string; stats: (typeof EXPECTATION_BACKTEST)[keyof typeof EXPECTATION_BACKTEST]; text: string }> = {
+  dovish: { label: '▼ 变鸽', cls: 'bg-gain text-white', stats: EXPECTATION_BACKTEST.dovish, text: '市场押的加息变少了（比如原来押 50bp、现在押 25bp）——少掉的那部分就是利好，股价会先涨' },
+  hawkish: { label: '▲ 变鹰', cls: 'bg-loss text-white', stats: EXPECTATION_BACKTEST.hawkish, text: '市场押的加息变多了——多出来的那部分股价还没完全消化' },
+  steady: { label: '● 没大变', cls: 'bg-neutral/60 text-ink-primary', stats: EXPECTATION_BACKTEST.all, text: '这一个月市场押的没怎么变' },
+};
+
+const moves = (value: number | null) => (value == null ? '' : `≈ ${value >= 0 ? '+' : '−'}${Math.abs(value / 25).toFixed(1)} 次`);
+const deltaClass = (value: number | null) => (value == null || Math.abs(value) < 5 ? 'text-ink-secondary' : value > 0 ? 'text-loss' : 'text-gain');
+
+function ExpectationCard({ expectation }: { expectation: ExpectationView | null }) {
+  const spans = useMemo(() => {
+    const out: [string, string][] = [];
+    const chart = expectation?.chart ?? [];
+    chart.forEach((point, index) => {
+      if (!point.topRisk) return;
+      if (index > 0 && chart[index - 1].topRisk && out.length) out[out.length - 1][1] = point.date;
+      else out.push([point.date, point.date]);
+    });
+    return out;
+  }, [expectation]);
+  if (!expectation) return null;
+  const shift = SHIFT_META[expectation.shift];
+  const e6 = expectation.horizons[1].now;
+  const next = expectation.next;
+  const nextShift = next && next.monthAgo != null ? next.now - next.monthAgo : null;
+  const overlays = spans.map(([x1, x2]) => <ReferenceArea key={x1} x1={x1} x2={x2} fill="rgb(var(--loss))" fillOpacity={0.15} ifOverflow="extendDomain" />);
+  return (
+    <Card title="提前看：市场押的在怎么变" note={`股价里已经含着市场押的东西。接下来涨跌看「比押的多还是少」：押的加息变少（变鸽）→ 涨；变多（变鹰）→ 跌；在高位还押着加息 → 见顶风险。亚特兰大联储 ${expectation.date}（比交易日晚一天左右）。`}>
+      <div data-fed-top-risk={expectation.topRisk}>
+        {expectation.topRisk ? (
+          <p className="alert-pulse rounded-xl bg-loss px-3 py-2 text-sm font-bold text-white">
+            ⚠️ 见顶风险：纳指离一年高点只有 {Math.abs(expectation.ndxFromHigh ?? 0).toFixed(1)}%，市场还押 6 个月内再加 {e6?.toFixed(0)}bp（{moves(e6)}）。
+            历史上同样情况 3 个月后中位数 {signedPct(EXPECTATION_BACKTEST.topRisk.fwd3m)}，{EXPECTATION_BACKTEST.topRisk.downOdds}% 下跌。
+          </p>
+        ) : (
+          <p className="rounded-xl bg-surface-overlay/60 px-3 py-2 text-xs text-ink-secondary">
+            见顶风险（纳指离一年高点 3% 以内 + 6 个月内还押 ≥ 25bp 加息）：<b className="text-ink-primary">没触发</b>——
+            纳指离高点 {expectation.ndxFromHigh != null ? `${expectation.ndxFromHigh.toFixed(1)}%` : '—'}
+            {(expectation.ndxFromHigh ?? -100) < -FED_RULES.nearHighPct ? '，不在高位' : ''}；6 个月押 {e6 != null ? `${e6 >= 0 ? '+' : ''}${e6.toFixed(0)}bp` : '—'}。
+          </p>
+        )}
+      </div>
+      {next && (
+        <p className="mt-3 text-sm">
+          <b>最近的季度窗口</b>（{next.start} 起 3 个月，覆盖接下来一两次议息）：现在押 <b className={next.now > 0 ? 'text-loss' : 'text-gain'}>{bp(next.now)}</b>（{moves(next.now)}），
+          一周前 {bp(next.weekAgo)}，一个月前 {bp(next.monthAgo)}
+          {nextShift != null && Math.abs(nextShift) >= 5 && <> → <b className={nextShift > 0 ? 'text-loss' : 'text-gain'}>{nextShift > 0 ? '多押了' : '少押了'} {Math.abs(nextShift).toFixed(0)}bp</b></>}
+        </p>
+      )}
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        {expectation.horizons.map((h) => (
+          <div key={h.months} className="rounded-xl bg-surface-overlay/60 p-2 tabular-nums">
+            <p className="text-[11px] text-ink-secondary">{h.months} 个月内押</p>
+            <p className={`text-lg font-bold ${h.now != null && h.now > 0 ? 'text-loss' : 'text-gain'}`}>{bp(h.now)}</p>
+            <p className="text-[10px] text-ink-muted">{moves(h.now)}</p>
+            <p className="mt-1 text-[11px]">一周 <b className={deltaClass(h.week)}>{bp(h.week)}</b> · 一个月 <b className={deltaClass(h.month)}>{bp(h.month)}</b></p>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${shift.cls}`} data-fed-shift={expectation.shift}>{shift.label}</span>
+        <span className="text-sm font-semibold">{shift.text}</span>
+      </div>
+      <p className="mt-1 text-xs text-ink-secondary">
+        {expectation.shift === 'steady' ? '所有日子' : `历史上一个月里 6 个月押注${expectation.shift === 'dovish' ? '少' : '多'} ≥ ${FED_RULES.shiftBp}bp 的日子`}（纳指，2023–2026）接下来 3 个月：
+        中位数 <b className={shift.stats.fwd3m < 0 ? 'text-loss' : 'text-gain'}>{signedPct(shift.stats.fwd3m)}</b>，下跌概率 <b>{shift.stats.downOdds}%</b>。
+      </p>
+      <p className="mt-3 text-xs font-semibold text-ink-secondary">3 / 6 / 12 个月内押多少（bp，比当时政策利率；红底 = 见顶风险的日子）</p>
+      <div className="h-44">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={expectation.chart} syncId="fed-expect" margin={{ top: 4, right: 12, bottom: 0, left: 0 }}>
+            <CartesianGrid stroke="var(--chart-grid)" strokeOpacity={0.5} vertical={false} />
+            <XAxis dataKey="date" tickFormatter={(d: string) => `${Number(d.slice(5, 7))}月`} tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} minTickGap={28} />
+            <YAxis tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} width={40} />
+            <ReferenceLine y={0} stroke="var(--chart-axis)" strokeDasharray="4 4" />
+            {overlays}
+            <Tooltip formatter={(v) => (typeof v === 'number' ? `${v >= 0 ? '+' : ''}${v.toFixed(0)}bp` : String(v))} contentStyle={{ fontSize: 12 }} />
+            <Legend wrapperStyle={{ fontSize: 11 }} />
+            <Line name="3 个月" dataKey="e3" stroke="var(--viz-1)" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line name="6 个月" dataKey="e6" stroke="var(--viz-2)" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line name="12 个月" dataKey="e12" stroke="var(--viz-3)" strokeWidth={2} dot={false} isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <p className="mt-2 text-xs font-semibold text-ink-secondary">纳指 100</p>
+      <div className="h-32">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={expectation.chart} syncId="fed-expect" margin={{ top: 4, right: 12, bottom: 0, left: 0 }}>
+            <CartesianGrid stroke="var(--chart-grid)" strokeOpacity={0.5} vertical={false} />
+            <XAxis dataKey="date" tickFormatter={(d: string) => `${Number(d.slice(5, 7))}月`} tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} minTickGap={28} />
+            <YAxis domain={['auto', 'auto']} tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} width={40} tickFormatter={(v: number) => `${(v / 1000).toFixed(0)}k`} />
+            {overlays}
+            <Tooltip formatter={(v) => (typeof v === 'number' ? v.toFixed(0) : String(v))} contentStyle={{ fontSize: 12 }} />
+            <Line name="纳指 100" dataKey="ndx" stroke="var(--viz-1)" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    </Card>
   );
 }
 
@@ -346,6 +448,30 @@ function RulesCard() {
           })}
         </tbody>
       </table>
+      <p className="mt-4 text-xs font-semibold">「提前看」的回测（亚特兰大联储押注 × 纳指 100，2023-03 到 2026-09，往后 3 个月）</p>
+      <table className="mt-1 w-full text-xs tabular-nums">
+        <thead className="text-left text-ink-secondary">
+          <tr><th className="py-1 font-medium">情况</th><th className="font-medium">天数</th><th className="font-medium">3 个月后中位数</th><th className="font-medium">下跌概率</th><th className="font-medium">中途最大回撤</th></tr>
+        </thead>
+        <tbody>
+          {([
+            ['所有日子', EXPECTATION_BACKTEST.all],
+            ['见顶风险：高位 + 6 个月内还押 ≥ 25bp 加息', EXPECTATION_BACKTEST.topRisk],
+            ['高位 + 押降息', EXPECTATION_BACKTEST.nearHighCuts],
+            ['变鸽：6 个月押注一个月少 ≥ 20bp', EXPECTATION_BACKTEST.dovish],
+            ['变鹰：6 个月押注一个月多 ≥ 20bp', EXPECTATION_BACKTEST.hawkish],
+          ] as const).map(([label, row]) => (
+            <tr key={label} className="border-t border-neutral/30">
+              <td className="py-1">{label}</td>
+              <td>{row.days}</td>
+              <td className={row.fwd3m < 0 ? 'font-semibold text-loss' : 'text-gain'}>{signedPct(row.fwd3m)}</td>
+              <td>{row.downOdds}%</td>
+              <td className="text-loss">{row.worstDrop.toFixed(1)}%</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="mt-1 text-[11px] text-ink-muted">见顶风险只出现过 4 次：2023-06-29、2026-06-18、2026-08-12、2026-09-21，之后半年内纳指最低分别回撤 −5.6%、−17.7%、−15.8%、−17.9%。样本只有 3 年多、两轮加息，次数很少。</p>
       <p className="mt-2 text-[11px] text-ink-muted">纳指 100，2017-02 到 2026-09 每个交易日，往后 63 个交易日。中位数不是保证；样本里强逆风主要来自 2022 年和 2026 年。数据：FRED（圣路易斯联储）、亚特兰大联储，服务器每 6 小时更新。仅供参考，不构成投资建议。</p>
     </details>
   );
@@ -364,6 +490,7 @@ export function FedPage({ view, data, loading, error, ladderNote }: {
   return (
     <section className="space-y-3 md:space-y-5" data-fed-page>
       <RateHero view={view} note={ladderNote} />
+      <ExpectationCard expectation={view.expectation} />
       <div className="grid gap-3 md:gap-5 lg:grid-cols-2">
         <RecessionCard view={view} />
         <InflationCard view={view} />

@@ -20,6 +20,8 @@ export const FRED_SERIES = {
   DFEDTARL: '2025-01-01',
   DCOILWTICO: '2025-01-01',
   SP500: '2025-01-01',
+  // 「高位」用纳指 100 判断（回测也是纳指），要过去一年的最高点
+  NASDAQ100: '2025-01-01',
   BAMLH0A0HYM2: '2025-01-01',
   ICSA: '2025-01-01',
   UNRATE: '2023-01-01',
@@ -123,11 +125,38 @@ const MPT_FIELDS = {
   'Prob: hike': 'hike',
 };
 
+const DAY_MS = 86_400_000;
+const isoPlusDays = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+
+/**
+ * 「固定期限」的押注：今天起 months 个月后那一刻，市场押的利率比现在的政策利率中值高多少（基点）。
+ * 每个 3 个月窗口的均值放在窗口中点（开始日 + 45 天），中间线性插值；超出最后一个窗口返回 null。
+ * 用它画历史线：合约窗口每个季度换一次，直接比窗口会跳，固定期限才连得起来。
+ */
+export function horizonExpectation(windows, date, midBp, months) {
+  const points = windows
+    .filter((w) => Number.isFinite(w.mean))
+    .map((w) => [Date.parse(`${isoPlusDays(w.start, 45)}T00:00:00Z`), w.mean])
+    .sort((a, b) => a[0] - b[0]);
+  if (!points.length || !Number.isFinite(midBp)) return null;
+  const target = Date.parse(`${date}T00:00:00Z`) + Math.round(months * 30.44) * DAY_MS;
+  if (target <= points[0][0]) return points[0][1] - midBp;
+  for (let i = 1; i < points.length; i += 1) {
+    const [a, va] = points[i - 1];
+    const [b, vb] = points[i];
+    if (target <= b) return va + ((vb - va) * (target - a)) / (b - a) - midBp;
+  }
+  return null;
+}
+
+const round1 = (value) => (value === null ? null : Math.round(value * 10) / 10);
+
 /**
  * 亚特兰大联储的 DATA 表是长表：date / reference_start / target_range / field / value。
- * 只取最新一天、约一周前、约一个月前三天的「每个季度窗口」的均值、25/75 分位、降息 / 加息概率。
+ *   · latest / weekAgo / monthAgo：三天的「每个季度窗口」均值、25/75 分位、降息 / 加息概率；
+ *   · history：每天 3 / 6 / 12 个月后押的利率比政策利率高多少（基点），看预期怎么变。
  */
-export function parseMptRows(rows, { weekDays = 7, monthDays = 30 } = {}) {
+export function parseMptRows(rows, { weekDays = 7, monthDays = 30, historyDays = 520 } = {}) {
   const byDate = new Map();
   for (const [date, referenceStart, targetRange, field, value] of rows) {
     const key = MPT_FIELDS[field];
@@ -160,47 +189,83 @@ export function parseMptRows(rows, { weekDays = 7, monthDays = 30 } = {}) {
         .map((h) => ({ start: h.start, mean: h.mean, p25: h.p25 ?? null, p75: h.p75 ?? null, cut: h.cut ?? null, hike: h.hike ?? null })),
     };
   };
-  return { latest: snapshot(latest), weekAgo: snapshot(before(weekDays)), monthAgo: snapshot(before(monthDays)) };
+  const historyFrom = isoPlusDays(latest, -historyDays);
+  const history = dates.filter((date) => date >= historyFrom).map((date) => {
+    const day = byDate.get(date);
+    const midBp = day.target ? (day.target[0] + day.target[1]) / 2 : NaN;
+    const windows = [...day.horizons.values()];
+    return {
+      date,
+      midBp: Number.isFinite(midBp) ? midBp : null,
+      e3: round1(horizonExpectation(windows, date, midBp, 3)),
+      e6: round1(horizonExpectation(windows, date, midBp, 6)),
+      e12: round1(horizonExpectation(windows, date, midBp, 12)),
+    };
+  }).filter((point) => point.midBp !== null);
+  return { latest: snapshot(latest), weekAgo: snapshot(before(weekDays)), monthAgo: snapshot(before(monthDays)), history };
 }
 
-/** 读 xlsx 的 DATA 表。只解析最近约 45 天的行（表按日期从旧到新排，全表 30 多万行）。 */
-export function parseMptWorkbook(buffer, { keepDays = 45 } = {}) {
+/**
+ * 读 xlsx 的 DATA 表（全表 30 多万行、解压后几十 MB，按日期从旧到新排）。
+ * 服务器的 Node 堆只有 96MB（2026-12-06 一次把整张表转成字符串，网关内存爆了反复重启）：
+ * 所以表一直留在 Buffer 里（不占堆），从尾巴往前每次只把 512KB 转成字符串，只留用得上的行——
+ *   · 最近 fullDays 天：均值、25/75 分位、降息 / 加息概率（画表格）；
+ *   · 更早到 keepDays 天：只留均值（画历史线）。
+ */
+export function parseMptWorkbook(buffer, { keepDays = 530, fullDays = 45, chunkBytes = 512 * 1024 } = {}) {
   const entries = readZipEntries(buffer, (name) => name === 'xl/workbook.xml' || name === 'xl/_rels/workbook.xml.rels'
     || name === 'xl/sharedStrings.xml' || name.startsWith('xl/worksheets/sheet'));
   const strings = sharedStrings(entries.get('xl/sharedStrings.xml')?.toString('utf8') ?? '');
-  const xml = entries.get(sheetPath(entries, 'DATA'))?.toString('utf8');
-  if (!xml) throw new Error('DATA 表是空的');
+  const sheet = entries.get(sheetPath(entries, 'DATA'));
+  if (!sheet?.length) throw new Error('DATA 表是空的');
   const cellValue = (attrs, inner) => {
     const raw = inner?.match(/<v>([\s\S]*?)<\/v>/)?.[1] ?? inner?.match(/<t[^>]*>([\s\S]*?)<\/t>/)?.[1];
     if (raw === undefined) return null;
     return /\bt="s"/.test(attrs) ? strings[Number(raw)] : unescapeXml(raw);
   };
-  const parsed = [];
-  // 从尾巴往前找：每次多取一段，直到最早一行早于 keepDays
-  let from = xml.length;
-  let cutoff = null;
-  for (let chunk = 2_000_000; ; chunk *= 2) {
-    from = Math.max(0, xml.length - chunk);
-    const rowStart = from === 0 ? 0 : xml.indexOf('<row ', from);
-    const slice = xml.slice(rowStart);
-    parsed.length = 0;
+  const kept = [];
+  let latest = null;
+  let fullFrom = null;
+  let keepFrom = null;
+  let end = sheet.lastIndexOf('</row>');
+  if (end < 0) return null;
+  end += '</row>'.length;
+  let done = false;
+  while (!done && end > 0) {
+    const from = Math.max(0, end - chunkBytes);
+    let rowStart = sheet.indexOf('<row ', from);
+    if (rowStart < 0 || rowStart >= end) rowStart = from === 0 ? 0 : sheet.lastIndexOf('<row ', end - 1);
+    if (rowStart < 0) break;
+    const text = sheet.toString('utf8', rowStart, end);
     const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+    const rows = [];
     let row;
-    while ((row = rowRe.exec(slice))) {
+    while ((row = rowRe.exec(text))) {
       const cells = [];
       const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
       let cell;
       while ((cell = cellRe.exec(row[1]))) cells.push(cellValue(cell[1], cell[2]));
-      parsed.push(cells);
+      rows.push(cells);
     }
-    const dates = parsed.map((cells) => cells[0]).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d ?? '')).sort();
-    if (dates.length) {
-      const last = dates[dates.length - 1];
-      cutoff = new Date(Date.parse(`${last}T00:00:00Z`) - keepDays * 86_400_000).toISOString().slice(0, 10);
-      if (dates[0] <= cutoff || from === 0) break;
-    } else if (from === 0) break;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const cells = rows[i];
+      const date = cells[0];
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) continue;
+      if (!latest) {
+        latest = date;
+        fullFrom = isoPlusDays(latest, -fullDays);
+        keepFrom = isoPlusDays(latest, -keepDays);
+      }
+      if (date < keepFrom) { done = true; break; }
+      const field = cells[3];
+      if (!MPT_FIELDS[field]) continue;
+      if (date < fullFrom && field !== 'Rate: mean') continue;
+      kept.push(cells.slice(0, 5));
+    }
+    end = rowStart;
   }
-  return parseMptRows(parsed.filter((cells) => !cutoff || (cells[0] ?? '') >= cutoff));
+  kept.reverse();
+  return parseMptRows(kept, { historyDays: keepDays - 10 });
 }
 
 async function fetchText(fetchImpl, url) {
@@ -276,8 +341,10 @@ export function createFedWatchRoute({ root, sendJson, fetchImpl = fetch, now = (
   let cache = null;
   let lastAttempt = 0;
   let inflight = null;
+  // 缓存缺序列或缺押注历史（例如新加了字段、上次没抓到）也算过期；失败后 15 分钟内不重试
+  const incomplete = (value) => !value.mpt?.history || Object.keys(FRED_SERIES).some((id) => !value.series?.[id]?.length);
   const stale = (value) => !value || +now() - Date.parse(value.fetchedAt) > FED_WATCH_TTL_MS
-    || (value.errors?.length > 0 && +now() - lastAttempt > FAILED_RETRY_MS);
+    || ((value.errors?.length > 0 || incomplete(value)) && +now() - lastAttempt > FAILED_RETRY_MS);
   async function load() {
     if (!cache) cache = await readCache(root);
     if (!stale(cache)) return cache;
@@ -301,7 +368,7 @@ export function createFedWatchRoute({ root, sendJson, fetchImpl = fetch, now = (
     }
     return inflight;
   }
-  return async function handleFedWatchRoute(url, req, res) {
+  async function handleFedWatchRoute(url, req, res) {
     if (url.pathname !== '/api/portfolio/fed') return false;
     if (req.method !== 'GET') {
       sendJson(res, 405, { error: { code: 'method_not_allowed', message: '美联储数据只读' } });
@@ -314,4 +381,7 @@ export function createFedWatchRoute({ root, sendJson, fetchImpl = fetch, now = (
     }
     return true;
   }
+  /** 等后台刷新（含写缓存文件）结束；测试用 */
+  handleFedWatchRoute.settled = () => (inflight ? inflight.then(() => {}, () => {}) : Promise.resolve());
+  return handleFedWatchRoute;
 }

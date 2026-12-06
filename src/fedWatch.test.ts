@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildFedView, fedLadderNote, inflationBreakdown, marketPricing, oilBaseEffect, rateHistory, recessionCheck, valueAt,
+  buildFedView, expectationView, fedLadderNote, inflationBreakdown, marketPricing, oilBaseEffect, rateHistory, recessionCheck, valueAt,
   type FedWatchData, type FredSeries,
 } from './fedWatch';
 
@@ -143,5 +143,51 @@ describe('接到分档上', () => {
     expect(fedLadderNote('strong', 3)?.text).toContain('不看加息');
     expect(fedLadderNote('neutral', 1)).toBeNull();
     expect(fedLadderNote('tailwind', 0)).toBeNull();
+  });
+});
+
+describe('提前看：押注怎么变 + 见顶风险', () => {
+  /** 每天一行押注；纳指同一天的值 */
+  function data(points: { e6: number; ndx: number }[], latestWindows?: { now: number; monthAgo: number }): FedWatchData {
+    const dates = days(points.length, '2026-06-01');
+    return {
+      fetchedAt: '', errors: [],
+      series: { NASDAQ100: dates.map((date, i) => [date, points[i].ndx]) },
+      mpt: {
+        latest: latestWindows ? { date: dates.at(-1) as string, targetBp: [375, 400], horizons: [{ start: '2026-12-16', mean: 387.5 + latestWindows.now, p25: null, p75: null, cut: null, hike: null }] } : null,
+        weekAgo: null,
+        monthAgo: latestWindows ? { date: dates[0], targetBp: [375, 400], horizons: [{ start: '2026-12-16', mean: 387.5 + latestWindows.monthAgo, p25: null, p75: null, cut: null, hike: null }] } : null,
+        history: dates.map((date, i) => ({ date, midBp: 387.5, e3: points[i].e6 / 2, e6: points[i].e6, e12: points[i].e6 * 1.5 })),
+      },
+    };
+  }
+
+  it('高位（离一年高点 3% 内）+ 6 个月内押 ≥ 25bp → 见顶风险；不在高位就不算', () => {
+    const top = expectationView(data([...Array.from({ length: 30 }, () => ({ e6: 40, ndx: 100 })), { e6: 40, ndx: 98 }]), undefined, '2026-01-01');
+    expect(top?.topRisk).toBe(true);
+    expect(top?.ndxFromHigh).toBeCloseTo(-2);
+    const fallen = expectationView(data([...Array.from({ length: 30 }, () => ({ e6: 40, ndx: 100 })), { e6: 40, ndx: 90 }]), undefined, '2026-01-01');
+    expect(fallen?.topRisk).toBe(false);
+    const cuts = expectationView(data(Array.from({ length: 31 }, () => ({ e6: -30, ndx: 100 }))), undefined, '2026-01-01');
+    expect(cuts?.topRisk).toBe(false);
+  });
+
+  it('6 个月押注一个月少 ≥ 20bp → 变鸽；多 ≥ 20bp → 变鹰', () => {
+    const dovish = expectationView(data([...Array.from({ length: 21 }, () => ({ e6: 50, ndx: 100 })), { e6: 25, ndx: 100 }]));
+    expect(dovish?.horizons[1].month).toBeCloseTo(-25);
+    expect(dovish?.shift).toBe('dovish');
+    const hawkish = expectationView(data([...Array.from({ length: 21 }, () => ({ e6: 25, ndx: 100 })), { e6: 50, ndx: 100 }]));
+    expect(hawkish?.shift).toBe('hawkish');
+  });
+
+  it('最近的季度窗口：原来押 50bp、现在押 25bp', () => {
+    const view = expectationView(data(Array.from({ length: 22 }, () => ({ e6: 30, ndx: 100 })), { now: 25, monthAgo: 50 }));
+    expect(view?.next).toMatchObject({ start: '2026-12-16', now: 25, monthAgo: 50 });
+  });
+
+  it('见顶风险时分档提示清杠杆、正股考虑减；恐慌档照阶梯买', () => {
+    expect(fedLadderNote('neutral', 0, true)?.level).toBe('top');
+    expect(fedLadderNote('strong', 1, true)?.text).toContain('正股考虑减仓或清仓');
+    expect(fedLadderNote('neutral', 2, true)?.level).toBe('panic');
   });
 });

@@ -49,7 +49,7 @@ function LeftRail({ metrics, model, money, fedNote }: { metrics: PortfolioMetric
             ))}
           </ul>
         )}
-        {fedNote && fedNote.level !== 'panic' && <p className="mt-2 rounded bg-red-600/30 px-1.5 py-1 text-[11px] font-bold text-red-100" data-rail-fed>🏦 {fedNote.level === 'strong' ? '利率强逆风：市场突然押更多加息' : '利率逆风：市场在押加息'}</p>}
+        {fedNote && fedNote.level !== 'panic' && <p className="mt-2 rounded bg-red-600/30 px-1.5 py-1 text-[11px] font-bold text-red-100" data-rail-fed>🏦 {fedNote.level === 'top' ? '见顶风险：高位 + 还在押加息，清杠杆' : fedNote.level === 'strong' ? '利率强逆风：市场突然押更多加息' : '利率逆风：市场在押加息'}</p>}
         {blocked.length > 0 && <p className="mt-2 text-[11px] font-semibold text-red-300">今天 {blocked.map((decision) => decision.key).join('、')} 是「不能」。手痒买了，下面就是结果 ↓</p>}
       </section>
 

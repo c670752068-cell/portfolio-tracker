@@ -27,10 +27,19 @@ export interface MptSnapshot {
   horizons: MptHorizon[];
 }
 
+/** 某一天：3 / 6 / 12 个月后押的利率比当天政策利率中值高多少（基点；负数 = 押降息） */
+export interface MptHistoryPoint {
+  date: string;
+  midBp: number;
+  e3: number | null;
+  e6: number | null;
+  e12: number | null;
+}
+
 export interface FedWatchData {
   fetchedAt: string;
   series: Partial<Record<string, FredSeries>>;
-  mpt: { latest: MptSnapshot | null; weekAgo: MptSnapshot | null; monthAgo: MptSnapshot | null } | null;
+  mpt: { latest: MptSnapshot | null; weekAgo: MptSnapshot | null; monthAgo: MptSnapshot | null; history?: MptHistoryPoint[] } | null;
   errors: string[];
 }
 
@@ -51,6 +60,12 @@ export const FED_RULES = {
   claimsRisePct: { watch: 15, recession: 30 },
   /** 高收益债利差（%）：越宽说明借钱越难、违约预期越高 */
   hySpread: { watch: 4.5, recession: 6 },
+  /** 「高位」：纳指离过去一年最高点不到 3% */
+  nearHighPct: 3,
+  /** 高位时，6 个月内还押着 ≥ 25bp（一次）加息 = 见顶风险 */
+  topRiskE6Bp: 25,
+  /** 6 个月押注一个月（21 个交易日）里变了这么多 = 变鹰 / 变鸽 */
+  shiftBp: 20,
   /** 同比超过这些就算「在推通胀」 */
   inflation: { energy: 10, shelter: 5, wages: 4, core: 3 },
 } as const;
@@ -286,6 +301,100 @@ export function marketPricing(mpt: FedWatchData['mpt']): MarketPricing | null {
 
 export type CutKind = 'none' | 'preventive' | 'recession' | 'unclear';
 
+/**
+ * 回测：亚特兰大联储 2023-03 ~ 2026-12 每天的押注 × 纳指 100 往后 63 个交易日（中位数）。样本只有 3 年多、两轮加息，
+ * 见顶风险只出现过 4 次（2023-06-29、2026-06-18、2026-08-12、2026-09-21），之后半年内纳指最低回撤 −5.6%、−17.7%、−15.8%、−17.9%。
+ */
+export const EXPECTATION_BACKTEST = {
+  all: { days: 861, fwd3m: 5.9, downOdds: 23, worstDrop: -4.0 },
+  topRisk: { days: 17, fwd3m: -2.1, downOdds: 71, worstDrop: -8.8 },
+  nearHighCuts: { days: 323, fwd3m: 4.7, downOdds: 22, worstDrop: -2.8 },
+  dovish: { days: 142, fwd3m: 8.5, downOdds: 7, worstDrop: -2.0 },
+  hawkish: { days: 157, fwd3m: 3.8, downOdds: 28, worstDrop: -2.7 },
+} as const;
+
+export type ExpectationShift = 'dovish' | 'hawkish' | 'steady';
+
+export interface ExpectationHorizon {
+  months: 3 | 6 | 12;
+  /** 现在押的（基点，比政策利率中值） */
+  now: number | null;
+  /** 一周 / 一个月里变了多少 */
+  week: number | null;
+  month: number | null;
+}
+
+export interface ExpectationView {
+  date: string;
+  horizons: ExpectationHorizon[];
+  /** 看 6 个月押注一个月的变化 */
+  shift: ExpectationShift;
+  /** 纳指离过去一年最高点（%，负数） */
+  ndxFromHigh: number | null;
+  ndxDate: string | null;
+  /** 高位 + 6 个月内还押加息 */
+  topRisk: boolean;
+  /** 最近一个季度窗口（下一两次议息）押多少、一周 / 一个月前押多少 */
+  next: { start: string; now: number; weekAgo: number | null; monthAgo: number | null } | null;
+  /** 画图：2026 年起每天的押注 + 纳指 + 是否见顶风险 */
+  chart: { date: string; e3: number | null; e6: number | null; e12: number | null; ndx: number | null; topRisk: boolean }[];
+}
+
+/** 纳指离过去一年（约 252 个交易日）最高点多少 % */
+function fromHigh(rows: FredSeries | undefined, date: string): number | null {
+  if (!rows?.length) return null;
+  let end = rows.length - 1;
+  while (end >= 0 && rows[end][0] > date) end -= 1;
+  if (end < 0) return null;
+  let high = -Infinity;
+  for (let i = Math.max(0, end - 251); i <= end; i += 1) high = Math.max(high, rows[i][1]);
+  return (rows[end][1] / high - 1) * 100;
+}
+
+export function expectationView(data: FedWatchData | null, rules = FED_RULES, chartFrom = '2026-01-01'): ExpectationView | null {
+  const history = data?.mpt?.history ?? [];
+  const last = lastOf(history);
+  if (!data || !last) return null;
+  const i = history.length - 1;
+  const back = (n: number) => (i - n >= 0 ? history[i - n] : null);
+  const diff = (now: number | null, then: number | null | undefined) => (now !== null && then !== null && then !== undefined ? now - then : null);
+  const keys = { 3: 'e3', 6: 'e6', 12: 'e12' } as const;
+  const horizons = ([3, 6, 12] as const).map((months) => ({
+    months,
+    now: last[keys[months]],
+    week: diff(last[keys[months]], back(5)?.[keys[months]]),
+    month: diff(last[keys[months]], back(21)?.[keys[months]]),
+  }));
+  const month6 = horizons[1].month;
+  const shift: ExpectationShift = month6 === null ? 'steady' : month6 <= -rules.shiftBp ? 'dovish' : month6 >= rules.shiftBp ? 'hawkish' : 'steady';
+  const ndx = data.series.NASDAQ100;
+  const isTop = (point: MptHistoryPoint) => {
+    const dd = fromHigh(ndx, point.date);
+    return dd !== null && dd >= -rules.nearHighPct && (point.e6 ?? -Infinity) >= rules.topRiskE6Bp;
+  };
+  const ndxFromHigh = fromHigh(ndx, last.date);
+  const ndxDate = ndx?.length ? ndx.filter(([date]) => date <= last.date).at(-1)?.[0] ?? null : null;
+  const latest = data.mpt?.latest;
+  const firstWindow = latest?.horizons[0];
+  const meanOn = (snapshot: MptSnapshot | null | undefined, start: string) => {
+    const found = snapshot?.horizons.find((h) => h.start === start);
+    const mid = snapshot?.targetBp ? (snapshot.targetBp[0] + snapshot.targetBp[1]) / 2 : null;
+    return found && mid !== null ? found.mean - mid : null;
+  };
+  const next = firstWindow && latest?.targetBp
+    ? {
+      start: firstWindow.start,
+      now: firstWindow.mean - (latest.targetBp[0] + latest.targetBp[1]) / 2,
+      weekAgo: meanOn(data.mpt?.weekAgo, firstWindow.start),
+      monthAgo: meanOn(data.mpt?.monthAgo, firstWindow.start),
+    }
+    : null;
+  const chart = history.filter((point) => point.date >= chartFrom).map((point) => ({
+    date: point.date, e3: point.e3, e6: point.e6, e12: point.e12, ndx: valueAt(ndx, point.date), topRisk: isTop(point),
+  }));
+  return { date: last.date, horizons, shift, ndxFromHigh, ndxDate, topRisk: isTop(last), next, chart };
+}
+
 export interface FedView {
   asOf: string | null;
   rate: RatePoint | null;
@@ -299,6 +408,7 @@ export interface FedView {
   drivers: string[];
   oil: OilBase | null;
   pricing: MarketPricing | null;
+  expectation: ExpectationView | null;
 }
 
 export function buildFedView(data: FedWatchData | null, rules = FED_RULES): FedView | null {
@@ -316,23 +426,27 @@ export function buildFedView(data: FedWatchData | null, rules = FED_RULES): FedV
   if (pricingCuts) cutKind = recession.level === 'recession' ? 'recession' : recession.level === 'watch' ? 'unclear' : 'preventive';
   const inflation = inflationBreakdown(data.series, rules);
   const drivers = inflation.filter((row) => row.pushing).map((row) => row.label);
-  return { asOf: rate?.date ?? null, rate, history, strongSince, recession, cutKind, inflation, drivers, oil: oilBaseEffect(data.series.DCOILWTICO), pricing };
+  return { asOf: rate?.date ?? null, rate, history, strongSince, recession, cutKind, inflation, drivers, oil: oilBaseEffect(data.series.DCOILWTICO), pricing, expectation: expectationView(data, rules) };
 }
 
 export interface FedLadderNote {
-  level: 'strong' | 'headwind' | 'panic';
+  level: 'top' | 'strong' | 'headwind' | 'panic';
   text: string;
 }
 
 /**
- * 接到分档上：只在利率逆风 / 强逆风时说话。
- *   · 第 0 / 1 档：本来就不让加杠杆；强逆风再提示减手里的 3 倍和期权（不强制）。
+ * 接到分档上：只在利率逆风 / 强逆风 / 见顶风险时说话。
+ *   · 第 0 / 1 档：本来就不让加杠杆。见顶风险（高位 + 还押加息，2026-12-05 用户要求）：清掉杠杆和期权、正股考虑减仓或清仓；
+ *     强逆风：提示减手里的 3 倍和期权（不强制）。
  *   · 第 2 档以上（恐慌）：用户定的规则——恐慌就按阶梯分批买，不管加息。
  */
-export function fedLadderNote(light: RateLight | null | undefined, tier: number | null | undefined): FedLadderNote | null {
-  if (light !== 'strong' && light !== 'headwind') return null;
+export function fedLadderNote(light: RateLight | null | undefined, tier: number | null | undefined, topRisk = false): FedLadderNote | null {
+  if (light !== 'strong' && light !== 'headwind' && !topRisk) return null;
   if (tier != null && tier >= 2) {
     return { level: 'panic', text: '利率还是逆风，但已经恐慌了：按分档阶梯分批买，不看加息；加息周期里的熊市常跌好几轮，别一次打满' };
+  }
+  if (topRisk) {
+    return { level: 'top', text: '见顶风险：纳指在高位，市场还押着 6 个月内再加息——就算只加 25bp 也是风险。2023 和 2026 年出现的 4 次，之后半年内纳指都回撤了 6%–18%。清掉 3 倍杠杆和期权，正股考虑减仓或清仓，等恐慌档再按阶梯买回来' };
   }
   if (light === 'strong') {
     return { level: 'strong', text: '利率强逆风：市场这一个月突然押更多加息，历史上接下来 3 个月纳指中位数 −4.4%。不加任何杠杆，手里的 3 倍杠杆和期权考虑先减' };

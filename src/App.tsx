@@ -519,7 +519,7 @@ export default function App() {
   const positionBreakdownView = useMemo(() => positionBreakdown(metrics), [metrics]);
   // 美联储利率逆风灯接到分档上：第 0/1 档强逆风提示减杠杆；恐慌档照阶梯买（规则见 fedWatch.ts）
   const fedWatch = useFedWatch();
-  const fedNote = useMemo(() => fedLadderNote(fedWatch.view?.rate?.light, ladderModel.tier), [fedWatch.view, ladderModel.tier]);
+  const fedNote = useMemo(() => fedLadderNote(fedWatch.view?.rate?.light, ladderModel.tier, fedWatch.view?.expectation?.topRisk ?? false), [fedWatch.view, ladderModel.tier]);
   const tqqqLimitText = useMemo(
     () => tqqqLimitNote(tqqqLimitState, (value) => formatDisplayMoney(value, settings.displayCurrency, rates)),
     [tqqqLimitState, settings.displayCurrency, rates],
