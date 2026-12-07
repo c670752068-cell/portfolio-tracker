@@ -22,7 +22,7 @@ export const CHANNEL_ENTRY_RULES = {
 /** 指数、ETF、杠杆 ETF：不走个股建仓锁 */
 const FUND_SYMBOLS = new Set([
   'QQQ', 'QQQM', 'TQQQ', 'SQQQ', 'SPY', 'VOO', 'IVV', 'VTI', 'DIA', 'UDOW', 'IWM', 'XLK', 'XLF', 'MAGS', 'SOXX', 'SMH', 'SOXL', 'SOXS',
-  'TECL', 'FAS', 'FNGS', 'FNGU', 'NAIL', 'NVDL', 'TSLL', 'GDX', 'GLD', 'GLDM', 'COPX', 'IGV', 'SPCX', 'SGOV', 'BIL', 'TLT', 'ARKK',
+  'TECL', 'FAS', 'FNGS', 'FNGU', 'NAIL', 'NVDL', 'TSLL', 'GDX', 'GLD', 'GLDM', 'COPX', 'IGV', 'SGOV', 'BIL', 'TLT', 'ARKK',
   'NDX', 'SPX', 'SOX',
 ]);
 

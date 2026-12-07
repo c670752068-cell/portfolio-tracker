@@ -44,6 +44,8 @@ describe('哪些算基金', () => {
     expect(isFundSymbol('qqq')).toBe(true);
     expect(isFundSymbol('TQQQ')).toBe(true);
     expect(isFundSymbol('FAKE')).toBe(false);
+    // SPCX 在网站上是 SpaceX 个股，不是基金
+    expect(isFundSymbol('SPCX')).toBe(false);
     const holdings = [
       { symbol: 'FAKEETF', assetType: 'etf' },
       { symbol: 'FAKE', assetType: 'option' },
