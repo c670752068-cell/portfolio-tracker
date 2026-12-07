@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TqqqLadderPanel } from './components/TqqqLadderPanel';
 import { ShameRails } from './components/ShameRails';
 import { FedPage } from './components/FedPage';
+import { CrashMotto, CrashWatermark } from './components/CrashMotto';
 import { fedLadderNote } from './fedWatch';
 import { useFedWatch } from './useFedWatch';
 import { QqqSpyGapOverview } from './components/QqqSpyGap';
@@ -719,6 +720,8 @@ export default function App() {
           </nav>
         </div>
       </header>
+      <CrashMotto />
+      <CrashWatermark />
       {/* 切换标签时整块内容重新淡入，里面的卡片依次浮上来（动效见 motion.css） */}
       <div key={tab} className="tab-stage">
       {tab !== 'settings' && privateDataState !== 'ready' && (

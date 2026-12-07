@@ -222,3 +222,36 @@ a:focus-visible {
   .index-flash-down { animation: none; }
 }
 
+
+/* 「永远等待市场崩盘」彩色大字 + 全站水印（用户 2026-12-07 要求，组件见 components/CrashMotto.tsx） */
+.crash-motto {
+  margin: 0.25rem 0 0.75rem;
+  text-align: center;
+  font-size: clamp(2rem, 8vw, 4.5rem);
+  font-weight: 900;
+  line-height: 1.15;
+  letter-spacing: 0.08em;
+  background: linear-gradient(90deg, #ef4444, #f97316, #eab308, #22c55e, #06b6d4, #3b82f6, #a855f7, #ef4444);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: crash-motto-shift 8s linear infinite;
+}
+@keyframes crash-motto-shift {
+  to { background-position: 200% center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crash-motto { animation: none; }
+}
+.crash-watermark {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0.09;
+  background-repeat: repeat;
+}
+@media print {
+  .crash-watermark { display: none; }
+}
