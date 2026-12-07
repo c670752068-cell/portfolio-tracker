@@ -1,5 +1,6 @@
 // TQQQ 分档与仓位（2026-11-22 按 ChatGPT 设计稿重做，取代原来的 TqqqGateBanner）。
 // 四块：买入状态 → 当前总仓位 → 市场位置（SPY / VIX 刻度尺 + 五档）→ 情景亏损。字少、数字大、规则收进 ⓘ。
+import type { qqqChannelNote } from '../channelEntryGate';
 import type { PositionBreakdown } from '../positionBreakdown';
 import { BreakdownBar, BreakdownList } from './PositionBreakdownView';
 import { useState, type ReactNode } from 'react';
@@ -81,8 +82,10 @@ function Ruler({ ticks, segments, marker, label }: { ticks: RulerTick[]; segment
   );
 }
 
-export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull', onRegimeChange, breakdown = null, fedNote = null }: {
+export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull', onRegimeChange, breakdown = null, fedNote = null, qqqChannel = null }: {
   model: LadderModel;
+  /** QQQ 离通道下沿多远：只做参考线，不当买点（见 channelEntryGate.ts 的回测） */
+  qqqChannel?: ReturnType<typeof qqqChannelNote>;
   /** 美联储利率逆风灯对这一档说的话（见 fedWatch.ts）；不逆风就是 null */
   fedNote?: FedLadderNote | null;
   /** 当前总仓位拆开看（期权 → 3 倍 → 2 倍 → 正股 → 现金） */
@@ -309,6 +312,19 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
               />
             </div>
           </div>
+          {qqqChannel && (
+            <p
+              className="mt-1.5 text-[11px] tabular-nums text-ink-secondary md:text-xs"
+              data-qqq-channel={qqqChannel.gapPct <= 0 ? 'below' : 'above'}
+              title="通道 = 200 日均线 ± 1.5 倍标准差。回测 2000–2026：QQQ 一碰下沿就买 TQQQ，一半的日子之后又跌 50% 以上；SPY 跌 ≥10% 且 VIX ≥30 只有 1/5。所以下沿只做参考。"
+            >
+              📉 QQQ 通道下沿 <b className="text-ink-primary">${qqqChannel.band.toFixed(2)}</b>
+              {qqqChannel.gapPct <= 0
+                ? <> · <b className="text-loss">已击穿</b>（Z {qqqChannel.z.toFixed(2)}）</>
+                : <> · 收盘 ${qqqChannel.close.toFixed(2)}，还差 <b className="text-ink-primary">{qqqChannel.gapPct.toFixed(1)}%</b>（Z {qqqChannel.z.toFixed(2)}）</>}
+              <span className="text-ink-muted"> · 只做参考，TQQQ 买点仍按分档</span>
+            </p>
+          )}
 
           <div className="mt-1 grid grid-cols-5 gap-1 md:gap-1.5" role="group" aria-label="查看各档条件">
             {model.tiers.map((t) => {

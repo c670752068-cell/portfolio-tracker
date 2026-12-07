@@ -3,6 +3,7 @@ import { TqqqLadderPanel } from './components/TqqqLadderPanel';
 import { ShameRails } from './components/ShameRails';
 import { FedPage } from './components/FedPage';
 import { CrashMotto, CrashWatermark } from './components/CrashMotto';
+import { qqqChannelNote } from './channelEntryGate';
 import { fedLadderNote } from './fedWatch';
 import { useFedWatch } from './useFedWatch';
 import { QqqSpyGapOverview } from './components/QqqSpyGap';
@@ -737,6 +738,7 @@ export default function App() {
           {/* TQQQ 分档放在 VIX 卡片下面（用户 2026-11-21 要求，不置顶） */}
           <TqqqLadderPanel
             model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates} breakdown={positionBreakdownView} fedNote={fedNote}
+            qqqChannel={qqqChannelNote(channelAlerts?.QQQ)}
             regime={regime} onRegimeChange={changeRegime}
           />
           {/* QQQ vs SPY 年涨幅差（用户 2026-11-23 要求）：超涨提醒减 QQQ / TQQQ / 科技股 */}

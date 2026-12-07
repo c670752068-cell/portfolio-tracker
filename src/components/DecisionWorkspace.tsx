@@ -15,6 +15,7 @@ import { pePosition, smaIndicators } from '../decisionIndicators';
 import { useDecisionTechnicals } from '../useDecisionTechnicals';
 import { PePositionView, SmaPositionView } from './DecisionIndicatorViews';
 import { decisionAction } from '../decisionAction';
+import { applyChannelEntryGate, isFundSymbol } from '../channelEntryGate';
 import { applyTqqqGate, useTqqqGate } from '../tqqqGate';
 import { DecisionAnswerPanel } from './DecisionAnswerPanel';
 import { drawdownDisplay } from '../drawdownDisplay';
@@ -156,8 +157,13 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
   }])), [symbols, selected, technicals, snapshot]);
   const selectedSma = indicators[selected]?.sma ?? smaIndicators();
   // TQQQ 的标签由开仓闸门说了算（关着就是「禁止开仓」），其他标的不受影响
-  const actions = Object.fromEntries(symbols.map(symbol => [symbol, applyTqqqGate(decisionAction(snapshot, symbol, held.has(symbol), indicators[symbol]?.sma, now), symbol, tqqqGate, tqqqLimitNote)]));
-  const selectedAction = actions[selected] ?? applyTqqqGate(decisionAction(snapshot, selected, held.has(selected), selectedSma, now), selected, tqqqGate, tqqqLimitNote);
+  // 个股另加一把锁：收盘击穿通道下沿才允许买，首笔 5%（用户 2026-12-07，见 channelEntryGate.ts）
+  const actionFor = (symbol: string, sma: typeof selectedSma | undefined) => applyChannelEntryGate(
+    applyTqqqGate(decisionAction(snapshot, symbol, held.has(symbol), sma, now), symbol, tqqqGate, tqqqLimitNote),
+    { symbol, held: held.has(symbol), fund: isFundSymbol(symbol, holdings), alert: review.symbols[symbol] },
+  );
+  const actions = Object.fromEntries(symbols.map(symbol => [symbol, actionFor(symbol, indicators[symbol]?.sma)]));
+  const selectedAction = actions[selected] ?? actionFor(selected, selectedSma);
   const row = getRow(selected);
   const selectedDashboard = dashboard?.symbol === selected ? dashboard : null;
   const points = selectedDashboard?.dashboard.series ?? [];
