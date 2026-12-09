@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyChannelEntryGate, isFundSymbol, qqqChannelNote, stockLadderStep, tqqqChannelCap } from './channelEntryGate';
+import { applyChannelEntryGate, isFundSymbol, isLeveragedFund, qqqChannelNote, stockLadderStep, tqqqChannelCap } from './channelEntryGate';
 import type { DecisionAction } from './decisionAction';
 import type { Holding, QuantChannelAlert } from './types';
 
@@ -90,9 +90,9 @@ describe('总仓位上限：到上限后个股不提示加仓', () => {
   });
 });
 
-describe('债券报警（押加息 ≥ 75bp）：个股不准买；恐慌期只准正股', () => {
+describe('债券报警（押加息 ≥ 75bp）：个股不准买；恐慌期也只准买指数', () => {
   const noBuy = { noBuy: true, noLever: true, text: '债券还押加息 92bp（≥ 75bp，聪明钱报警）：不准买入，等回落到 50bp 以下', short: '债券报警' };
-  const panic = { noBuy: false, noLever: true, text: '恐慌期只准正股', short: '债券报警 · 恐慌期只准正股' };
+  const panic = { noBuy: false, noLever: true, text: '恐慌期只准小额买指数', short: '债券报警 · 恐慌期只买指数' };
   it('报警：击穿了也不买，说明档位', () => {
     const out = applyChannelEntryGate(buy, { symbol: 'FAKE', held: true, fund: false, alert: alert(-2, 100, 78), vix: 25, fedBlock: noBuy });
     expect(out.kind).toBe('wait');
@@ -100,15 +100,23 @@ describe('债券报警（押加息 ≥ 75bp）：个股不准买；恐慌期只�
     expect(out.reason).toContain('第 2 档');
     expect(applyChannelEntryGate(buy, { symbol: 'FAKE', held: false, fund: false, alert: alert(-2), fedBlock: noBuy }).label).toBe('债券报警 · 不建仓');
   });
-  it('恐慌期：第 3、4 档降到第 2 档，不开杠杆', () => {
+  it('恐慌期：个股也不买，先买指数；指数（基金）照常', () => {
     const out = applyChannelEntryGate(buy, { symbol: 'FAKE', held: true, fund: false, alert: alert(-3, 100, 65), vix: 40, fedBlock: panic });
-    expect(out.kind).toBe('buy');
-    expect(out.label).toBe('比下沿低 35% · 第 2 档：再加正股 5%');
-    expect(out.next).toContain('债券还押加息超 75bp，杠杆不开');
+    expect(out.kind).toBe('wait');
+    expect(out.label).toBe('债券报警 · 恐慌期只买指数');
+    expect(out.reason).toContain('第 4 档');
+    expect(out.next).toContain('QQQM / VOO');
+    expect(applyChannelEntryGate(buy, { symbol: 'QQQM', held: true, fund: true, alert: alert(-2), fedBlock: panic })).toBe(buy);
+    expect(applyChannelEntryGate(buy, { symbol: 'TQQQ', held: true, fund: true, leveraged: true, fedBlock: panic }).label).toBe('债券报警 · 不加杠杆');
+  });
+  it('不是恐慌期：指数也不买', () => {
+    expect(applyChannelEntryGate(buy, { symbol: 'VOO', held: true, fund: true, fedBlock: noBuy }).label).toBe('债券报警 · 不买指数');
+    expect(isLeveragedFund('tqqq')).toBe(true);
+    expect(isLeveragedFund('QQQM')).toBe(false);
   });
   it('没击穿还是写没击穿；基金不走这把锁', () => {
     expect(applyChannelEntryGate(buy, { symbol: 'FAKE', held: true, fund: false, alert: alert(-1), fedBlock: noBuy }).label).toBe('没击穿下沿 · 不加仓');
-    expect(applyChannelEntryGate(buy, { symbol: 'QQQ', held: true, fund: true, alert: alert(-2), fedBlock: noBuy })).toBe(buy);
+    expect(applyChannelEntryGate(buy, { symbol: 'QQQ', held: true, fund: true, alert: alert(-2) })).toBe(buy);
   });
 });
 

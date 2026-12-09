@@ -280,6 +280,7 @@ describe('现在买，是在跟美联储作对吗', () => {
     expect(point.small).toBe(false);
     expect(buyText(point).title).toContain('不准买');
     expect(buyText(point).action).toContain('TQQQ 都不加');
+    expect(buyText(point).action).toContain('只准小额买指数');
   });
 
   it('聪明钱报警回落到 50–75bp 还亮着，跌破 50bp 才解除', () => {
@@ -301,7 +302,7 @@ describe('现在买，是在跟美联储作对吗', () => {
     expect(buyText(point).action).toContain('跑');
   });
 
-  it('聪明钱的买入锁：没报警不管；报警不准买；恐慌期（VIX ≥ 30 且标普 −10%）只准正股', () => {
+  it('聪明钱的买入锁：没报警不管；报警不准买；恐慌期（VIX ≥ 30 且标普 −10%）只准买指数', () => {
     expect(smartMoneyBlock({ smartAlarm: false, spreadBp: 60 }, 20, -5)).toBeNull();
     expect(smartMoneyBlock(null, 20, -5)).toBeNull();
     expect(smartMoneyBlock({ smartAlarm: true, spreadBp: 92 }, 23, -7)).toMatchObject({ noBuy: true, noLever: true });
@@ -309,7 +310,7 @@ describe('现在买，是在跟美联储作对吗', () => {
     expect(smartMoneyBlock({ smartAlarm: true, spreadBp: 92 }, 32, -12)).toMatchObject({ noBuy: false, noLever: true });
     expect(smartMoneyBlock({ smartAlarm: true, spreadBp: 92 }, 32, -6)?.noBuy).toBe(true);
     expect(fedLadderNote({ answer: 'wait', small: false, smartAlarm: true }, 0)?.text).toContain('不准买入');
-    expect(fedLadderNote({ answer: 'wait', small: false, smartAlarm: true }, 2)?.text).toContain('只准按阶梯买正股小额');
+    expect(fedLadderNote({ answer: 'wait', small: false, smartAlarm: true }, 2)?.text).toContain('只准按阶梯小额买指数');
   });
 
   it('聪明钱时间表：第 1 次放鹰到美联储真加息早了多少天；这期间纳指还在涨', () => {

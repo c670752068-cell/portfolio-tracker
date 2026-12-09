@@ -39,6 +39,14 @@ const FUND_SYMBOLS = new Set([
   'NDX', 'SPX', 'SOX',
 ]);
 
+/** 杠杆 / 反向 ETF：债券报警时恐慌期也不买 */
+const LEVERAGED_FUNDS = new Set(['TQQQ', 'SQQQ', 'UDOW', 'SOXL', 'SOXS', 'TECL', 'FAS', 'FNGU', 'NAIL', 'NVDL', 'TSLL', 'QLD', 'SSO', 'UPRO', 'SPXL']);
+
+export function isLeveragedFund(symbol: string, holdings: readonly Holding[] = []): boolean {
+  const upper = symbol.trim().toUpperCase();
+  return LEVERAGED_FUNDS.has(upper) || holdings.some((item) => item.symbol.trim().toUpperCase() === upper && item.assetType === 'leveraged_etf');
+}
+
 export function isFundSymbol(symbol: string, holdings: readonly Holding[] = []): boolean {
   const upper = symbol.trim().toUpperCase();
   if (FUND_SYMBOLS.has(upper)) return true;
@@ -72,24 +80,38 @@ export interface EntryPositionCap { positionPct: number; capPct: number | null }
 
 type EntryOptions = {
   symbol: string; held: boolean; fund: boolean; alert?: QuantChannelAlert; vix?: number | null; position?: EntryPositionCap | null;
-  /** 聪明钱报警（fedWatch.smartMoneyBlock）：不准买；恐慌期只准正股、不加杠杆 */
+  /** 聪明钱报警（fedWatch.smartMoneyBlock）：个股一律不买（恐慌期也只准买指数） */
   fedBlock?: SmartMoneyBlock | null;
+  /** 杠杆 / 反向 ETF */
+  leveraged?: boolean;
 };
 
 /**
  * 原来的规则说可以买时，个股还要收盘击穿下沿；没击穿 → 等；击穿了 → 按比下沿低多少分档。
- * 再过债券报警（用户 2026-12-08）：押加息 ≥ 75bp → 不准买（恐慌期只准正股，第 3、4 档不开）。
+ * 再过债券报警（用户 2026-12-08）：押加息 ≥ 75bp → 个股不准买；恐慌期也只准买指数，不买个股。
  * 最后再过总仓位上限（用户 2026-12-08）：总仓位已到或超过上限 → 不加，只说明档位到了哪里。
  */
 export function applyChannelEntryGate(action: DecisionAction, options: EntryOptions): DecisionAction {
-  const gated = channelLadderAction(action, options);
-  if (options.fund || gated.kind !== 'buy') return gated;
-  if (options.fedBlock?.noBuy) {
+  // 指数 / ETF 不走通道锁，但债券报警也管：平时不买；恐慌期只准买不带杠杆的指数
+  if (options.fund) {
+    const fed = options.fedBlock;
+    if (action.kind !== 'buy' || !fed || (!fed.noBuy && !options.leveraged)) return action;
     return {
       kind: 'wait',
-      label: `债券报警 · 不${options.held ? '加仓' : '建仓'}`,
+      label: options.leveraged ? '债券报警 · 不加杠杆' : '债券报警 · 不买指数',
+      reason: fed.text,
+      next: fed.noBuy ? '等押加息回落到 50bp 以下再按阶梯买' : '恐慌期只准小额买不带杠杆的指数（QQQM / VOO）',
+      detail: action.detail,
+    };
+  }
+  const gated = channelLadderAction(action, options);
+  if (options.fund || gated.kind !== 'buy') return gated;
+  if (options.fedBlock) {
+    return {
+      kind: 'wait',
+      label: options.fedBlock.noBuy ? `债券报警 · 不${options.held ? '加仓' : '建仓'}` : '债券报警 · 恐慌期只买指数',
       reason: `通道档位到了（${gated.label}），但${options.fedBlock.text}`,
-      next: '等押加息回落到 50bp 以下，再按这一档买',
+      next: options.fedBlock.noBuy ? '等押加息回落到 50bp 以下，再按这一档买' : '这时候先买指数（QQQM / VOO）；等押加息回落到 50bp 以下，个股再按这一档买',
       detail: gated.detail,
     };
   }
@@ -129,10 +151,7 @@ function channelLadderAction(action: DecisionAction, options: EntryOptions): Dec
   const reason = `收盘击穿通道下沿${bandText}（Z ${z.toFixed(2)}），原买入条件也通过`;
   const vix = options.vix;
   const vixText = typeof vix === 'number' && Number.isFinite(vix) ? `VIX ${vix.toFixed(1)}` : 'VIX 读不到';
-  const rawStep = hasBand && typeof close === 'number' && Number.isFinite(close) ? stockLadderStep(close, band, vix) : null;
-  // 债券报警的恐慌期：只准正股，第 3、4 档（杠杆、期权）不开
-  const fedLever = options.fedBlock?.noLever === true && rawStep !== null && rawStep.tier >= 3;
-  const step = fedLever && rawStep ? { tier: 2 as const, belowPct: rawStep.belowPct, leverBlocked: true } : rawStep;
+  const step = hasBand && typeof close === 'number' && Number.isFinite(close) ? stockLadderStep(close, band, vix) : null;
   const at = (pct: number) => (hasBand ? `（${money(band * (1 - pct / 100))}）` : '');
   const { ladder, leverVix, firstBuyPct, furtherDropPct } = CHANNEL_ENTRY_RULES;
   if (!options.held) {
@@ -149,7 +168,7 @@ function channelLadderAction(action: DecisionAction, options: EntryOptions): Dec
     return { kind: 'buy', label: `已击穿下沿 · 第 1 档：${ladder[0].add}`, reason, next: '读不到收盘价，只按第 1 档：正股 5%，不加杠杆', detail: action.detail };
   }
   const below = step.belowPct.toFixed(0);
-  const blocked = fedLever ? '价格已经到第 3 档，但债券还押加息超 75bp，杠杆不开；' : step.leverBlocked ? `价格已经到第 3 档，但 ${vixText} 不到 ${leverVix}，杠杆不开；` : '';
+  const blocked = step.leverBlocked ? `价格已经到第 3 档，但 ${vixText} 不到 ${leverVix}，杠杆不开；` : '';
   const byTier: Record<1 | 2 | 3 | 4, { label: string; next: string }> = {
     1: { label: `已击穿下沿 · 第 1 档：${ladder[0].add}`, next: `不加杠杆。比下沿再低 ${ladder[1].belowPct}%${at(ladder[1].belowPct)}才到第 2 档` },
     2: {

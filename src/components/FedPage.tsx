@@ -220,7 +220,7 @@ function SmartMoneyCard({ data, view }: { data: FedWatchData; view: FedView }) {
   const action = sm.level === 'alarm'
     ? (view.buy?.answer === 'fight'
       ? '跑：清掉 3 倍杠杆和期权，正股减仓，不准买入'
-      : '不准买入：正股、杠杆、期权、TQQQ 都不加。VIX ≥ 30 的恐慌期例外，只准正股小额')
+      : '不准买入：个股、指数、杠杆、期权、TQQQ 都不加。VIX ≥ 30 的恐慌期例外，只准小额买指数（QQQM / VOO）')
     : sm.level === 'watch' ? '接近报警线：照规则做，但别加杠杆' : '债券没在押大幅加息：照规则做';
   const hawks = sm.events.filter((event) => event.kind === 'hawk');
   return (

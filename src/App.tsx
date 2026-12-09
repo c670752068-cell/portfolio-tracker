@@ -507,7 +507,7 @@ export default function App() {
   }), [channelAlerts, tqqqGate]);
   // 美联储页的结论：卖出档用它判断「债券报警没有」（报警才卖完），分档也用它
   const fedWatch = useFedWatch();
-  // 聪明钱报警（押加息 ≥ 75bp）：个股、TQQQ、QQQM、期权都不准买；恐慌期只准正股
+  // 聪明钱报警（押加息 ≥ 75bp）：个股、指数、TQQQ、期权都不准买；恐慌期只准小额买指数
   const fedBlock = useMemo(
     () => smartMoneyBlock(fedWatch.view?.buy, tqqqGate?.vix?.close ?? null, tqqqGate?.spy?.drawdownPct ?? null),
     [fedWatch.view, tqqqGate],

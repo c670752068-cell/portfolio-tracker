@@ -697,7 +697,7 @@ export function buyText(point: BuyPoint): BuyText {
         return {
           title: '跌过一轮了，但聪明钱还在押大幅加息——不准买',
           why: `${troughText(point)}；但${hikes}，超过 ${BUY_RULES.alarmSpreadBp}bp 报警线`,
-          action: `不准买入：正股、杠杆、期权、TQQQ 都不加。等押加息回落到 ${BUY_RULES.alarmExitBp}bp 以下再按阶梯买；VIX ≥ 30 的恐慌期只准正股小额`,
+          action: `不准买入：个股、指数、杠杆、期权、TQQQ 都不加。等押加息回落到 ${BUY_RULES.alarmExitBp}bp 以下再按阶梯买；VIX ≥ 30 的恐慌期例外，只准小额买指数（QQQM / VOO），不买个股、不加杠杆`,
         };
       }
       const reasons = [point.checks.oilOk === false ? `油价 3 个月 ${pctText(point.oilChangePct)}` : '', point.checks.inflOk === false ? '核心通胀在加速' : ''].filter(Boolean).join('、');
@@ -832,7 +832,7 @@ export function fedLadderNote(point: (Pick<BuyPoint, 'answer' | 'small'> & { sma
   }
   if (answer === 'wait' && point?.smartAlarm) {
     return panic
-      ? { level: 'wait', short: '恐慌了，但债券还押大幅加息：只准正股小额', text: '已经恐慌了，但债券还押着 75bp 以上的加息（聪明钱报警）：只准按阶梯买正股小额，不加杠杆、不开 TQQQ、不买期权' }
+      ? { level: 'wait', short: '恐慌了，但债券还押大幅加息：只准小额买指数', text: '已经恐慌了，但债券还押着 75bp 以上的加息（聪明钱报警）：只准按阶梯小额买指数（QQQM / VOO），不买个股、不加杠杆、不开 TQQQ、不买期权' }
       : { level: 'wait', short: '聪明钱报警：押加息超 75bp，不准买', text: '债券还押着 75bp 以上的加息（聪明钱报警）：不准买入。历史上这时候就算标普已经跌过 10%，之后 3 个月纳指中位数还是跌的' };
   }
   if (answer === 'wait') {
@@ -847,7 +847,7 @@ export function fedLadderNote(point: (Pick<BuyPoint, 'answer' | 'small'> & { sma
 // ── 聪明钱：债券在押什么？（2026-12-08 用户要求）──
 //   债券市场（2 年期国债）总是比美联储先动：2026 年 3/5 第一次放鹰，美联储 9/17 才真加息。股市反应得更晚，这期间纳指还在涨。
 //   所以不是债券一动就清仓，而是看押注有多大：押加息（2 年期 − 政策利率中值）≥ 75bp → 报警，不准买入（回落到 50bp 以下才解除）；
-//   标普还没跌过 10% 就报警 → 跑（清杠杆和期权、正股减仓）。VIX ≥ 30 的恐慌期例外：只准正股小额，不加杠杆。
+//   标普还没跌过 10% 就报警 → 跑（清杠杆和期权、正股减仓）。VIX ≥ 30 的恐慌期例外：只准小额买指数（越恐慌越买指数，指数先涨），不买个股、不加杠杆。
 
 /**
  * 回测（纳指 100 / QQQ，每个交易日，之后 3 个月、6 个月；crash15 = 之后 6 个月里跌超 15% 的比例）。
@@ -959,15 +959,24 @@ export function smartMoneyLead(view: SmartMoneyView): string | null {
   return `聪明钱已经押加息 ${view.leadDays} 天了：从 ${md(view.roundStart)} 第 1 次放鹰起${start}，美联储还没真加息${run}`;
 }
 
-/** 个股、TQQQ 的买入锁：聪明钱报警时不准买；恐慌期（VIX ≥ 30 且标普离高点 ≥ 10%）只准正股小额、不加杠杆 */
-export interface SmartMoneyBlock { noBuy: boolean; noLever: boolean; text: string; short: string }
+/**
+ * 买入锁：聪明钱报警时个股、杠杆、期权、TQQQ 一律不买；指数（QQQM / VOO）平时也不买（noBuy），
+ * 恐慌期（VIX ≥ 30 且标普离高点 ≥ 10%）例外：只准小额买指数（用户 2026-12-08：越恐慌越买指数，指数先涨）。
+ */
+export interface SmartMoneyBlock {
+  /** 指数也不准买；false = 恐慌期，只准小额买指数 */
+  noBuy: boolean;
+  noLever: boolean;
+  text: string;
+  short: string;
+}
 
 export function smartMoneyBlock(point: Pick<BuyPoint, 'smartAlarm' | 'spreadBp'> | null | undefined, vix: number | null | undefined, spyDrawdownPct: number | null | undefined): SmartMoneyBlock | null {
   if (!point?.smartAlarm) return null;
   const bp = point.spreadBp === null ? '' : ` ${Math.round(point.spreadBp)}bp`;
   const panic = typeof vix === 'number' && vix >= 30 && typeof spyDrawdownPct === 'number' && spyDrawdownPct <= -10;
   if (panic) {
-    return { noBuy: false, noLever: true, short: '债券报警 · 恐慌期只准正股', text: `债券还押加息${bp}（≥ 75bp，聪明钱报警），但已经恐慌（VIX ≥ 30）：只准正股小额，不加杠杆、不开 TQQQ、不买期权` };
+    return { noBuy: false, noLever: true, short: '债券报警 · 恐慌期只买指数', text: `债券还押加息${bp}（≥ 75bp，聪明钱报警），但已经恐慌（VIX ≥ 30）：只准小额买指数（QQQM / VOO），不买个股、不加杠杆、不开 TQQQ、不买期权` };
   }
   return { noBuy: true, noLever: true, short: `债券报警：押加息${bp}`, text: `债券还押加息${bp}（≥ 75bp，聪明钱报警）：不准买入，等回落到 50bp 以下` };
 }

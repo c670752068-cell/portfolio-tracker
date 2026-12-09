@@ -246,7 +246,7 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   // QQQM：这一步给 0 就只做定投；给了就看手里的 QQQM 到没到这一步的上限
   const stepQqqmPct = stepNow?.qqqm ?? 0;
   const qqqmRoom = nav > 0 ? Math.max(0, (stepQqqmPct / 100) * nav - qqqmCommitted) : 0;
-  // 聪明钱报警：不准买（恐慌期例外，正股 QQQM 照阶梯）
+  // 聪明钱报警：不准买（恐慌期例外，指数 QQQM 照阶梯小额买）
   const fedNoBuy = limits?.fed?.noBuy ?? false;
   const qqqmAllowed = !blocked && !checking && !fedNoBuy && tier !== null && stepQqqmPct > 0 && qqqmRoom > 0;
   let qqqmDetail: string;
