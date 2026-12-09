@@ -4,8 +4,8 @@ import {
   CartesianGrid, Legend, Line, LineChart, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import {
-  BUY_BACKTEST, BUY_RULES, EXPECTATION_BACKTEST, FED_BACKTEST, FED_RULES, HAWK_TURN_BACKTEST, RATE_LIGHT_META, beijingTime, buyHistory, buyOutcome, buyText,
-  fomcReleaseAt, meetingReaction, meetingsAround,
+  BUY_BACKTEST, BUY_RULES, EXPECTATION_BACKTEST, FED_BACKTEST, FED_RULES, HAWK_TURN_BACKTEST, RATE_LIGHT_META, SMART_MONEY_BACKTEST, beijingTime, buyHistory, buyOutcome, buyText,
+  fomcReleaseAt, meetingReaction, meetingsAround, smartMoneyLead, smartMoneyView, type SmartMoneyLevel,
   type BuyAnswer, type BuyPoint, type ExpectationShift, type ExpectationView, type FedView, type FedWatchData, type RateLight,
 } from '../fedWatch';
 import { CatalystCard } from './CatalystCard';
@@ -130,9 +130,11 @@ function CheckRow({ ok, label, value, extra = false }: { ok: boolean | null; lab
 }
 
 function BuyVerdict({ point, label }: { point: BuyPoint; label: string }) {
-  const meta = point.small ? { ...ANSWER_META.buy, label: '小额买' } : ANSWER_META[point.answer];
+  const alarmWait = point.smartAlarm && point.answer === 'wait';
+  const alarmFight = point.smartAlarm && point.answer === 'fight';
+  const meta = point.small ? { ...ANSWER_META.buy, label: '小额买' } : alarmWait ? { ...ANSWER_META.wait, label: '不准买' } : alarmFight ? { ...ANSWER_META.fight, label: '跑' } : ANSWER_META[point.answer];
   const text = buyText(point);
-  const stats = point.small ? BUY_BACKTEST.buySmall : BUY_BACKTEST[point.answer];
+  const stats = point.small ? BUY_BACKTEST.buySmall : alarmWait ? BUY_BACKTEST.waitAlarm : alarmFight ? BUY_BACKTEST.fightAlarm : BUY_BACKTEST[point.answer];
   const c = point.checks;
   return (
     <div data-buy-answer={point.answer}>
@@ -162,7 +164,8 @@ function BuyVerdict({ point, label }: { point: BuyPoint; label: string }) {
       <p className="mt-1 text-[11px] text-ink-muted">
         2017 年以来同样是「{meta.label}」的日子，之后 3 个月纳指：中位数 <b className={stats.fwd3m < 0 ? 'text-loss' : 'text-gain'}>{signed(stats.fwd3m, '%')}</b>，
         {stats.downOdds}% 会跌，中途最大回撤中位数 {stats.worstDrop.toFixed(1)}%（所有日子：{signed(BUY_BACKTEST.all.fwd3m, '%')}，{BUY_BACKTEST.all.downOdds}% 会跌）。
-        {point.answer === 'fight' ? '其中在高位（离高点 < 5%）时更差：中位数 −6.3%、72% 会跌。' : ''}
+        {point.answer === 'fight' && !alarmFight ? '其中在高位（离高点 < 5%）时更差：中位数 −6.3%、72% 会跌。' : ''}
+        {alarmWait ? `改规则前这些日子大多算「小额买」；剩下的小额买日子：${signed(BUY_BACKTEST.buySmall.fwd3m, '%')}、${BUY_BACKTEST.buySmall.downOdds}% 会跌。` : ''}
       </p>
     </div>
   );
@@ -199,6 +202,102 @@ function BuyStrip({ points, selected, onSelect }: { points: BuyPoint[]; selected
         ))}
       </p>
     </div>
+  );
+}
+
+const SMART_META: Record<SmartMoneyLevel, { label: string; icon: string; pill: string; border: string }> = {
+  alarm: { label: '报警', icon: '🚨', pill: 'bg-loss text-white', border: 'rgb(var(--loss))' },
+  watch: { label: '留意', icon: '⚠️', pill: 'bg-trim text-white', border: 'rgb(var(--trim))' },
+  calm: { label: '平静', icon: '✅', pill: 'bg-gain text-white', border: 'rgb(var(--neutral))' },
+};
+
+// 聪明钱：2 年期 / 10 年期国债 vs 政策利率 + 这一轮放鹰时间表（2026-12-08 用户要求）。规则在 fedWatch.ts smartMoneyView。
+function SmartMoneyCard({ data, view }: { data: FedWatchData; view: FedView }) {
+  const sm = useMemo(() => smartMoneyView(data, view.buy?.smartAlarm ?? null), [data, view.buy]);
+  if (!sm) return null;
+  const lead = smartMoneyLead(sm);
+  const meta = SMART_META[sm.level];
+  const action = sm.level === 'alarm'
+    ? (view.buy?.answer === 'fight'
+      ? '跑：清掉 3 倍杠杆和期权，正股减仓，不准买入'
+      : '不准买入：正股、杠杆、期权、TQQQ 都不加。VIX ≥ 30 的恐慌期例外，只准正股小额')
+    : sm.level === 'watch' ? '接近报警线：照规则做，但别加杠杆' : '债券没在押大幅加息：照规则做';
+  const hawks = sm.events.filter((event) => event.kind === 'hawk');
+  return (
+    <section className="elev-2 rounded-2xl border-2 bg-surface-raised p-3 md:p-5" style={{ borderColor: meta.border }} data-smart-money={sm.level}>
+      <h2 className="text-base font-black text-ink-primary md:text-xl">聪明钱：债券在押什么？</h2>
+      {lead && <p className="mt-2 rounded-xl bg-loss/10 px-3 py-2 text-sm font-bold text-ink-primary md:text-base" data-smart-lead>💡 {lead}</p>}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-base font-black ${meta.pill} ${sm.level === 'alarm' ? 'alert-pulse' : ''}`}><span aria-hidden="true">{meta.icon}</span>{meta.label}</span>
+        <span className="text-sm font-bold text-ink-primary md:text-base">
+          押加息 {sm.spreadBp === null ? '—' : `${Math.round(sm.spreadBp)}bp（约 ${(sm.spreadBp / 25).toFixed(1)} 次）`}
+        </span>
+        <span className="text-xs text-ink-muted">报警线 {BUY_RULES.alarmSpreadBp}bp · 回落到 {BUY_RULES.alarmExitBp}bp 以下解除</span>
+      </div>
+      <p className="mt-2 rounded-xl bg-surface-overlay/70 px-3 py-2 text-sm font-semibold text-ink-primary" data-smart-action>👉 {action}</p>
+      <div className="mt-2 grid grid-cols-3 gap-2 text-center text-xs">
+        <div className="rounded-lg bg-surface-overlay/60 p-2"><p className="text-ink-muted">2 年期</p><p className="text-base font-bold tabular-nums">{pct(sm.y2)}</p>{sm.y2Start !== null && <p className="text-[11px] text-ink-muted">这一轮起点 {pct(sm.y2Start)}</p>}</div>
+        <div className="rounded-lg bg-surface-overlay/60 p-2"><p className="text-ink-muted">10 年期</p><p className="text-base font-bold tabular-nums">{pct(sm.y10)}</p>{sm.y10Start !== null && <p className="text-[11px] text-ink-muted">这一轮起点 {pct(sm.y10Start)}</p>}</div>
+        <div className="rounded-lg bg-surface-overlay/60 p-2"><p className="text-ink-muted">政策利率</p><p className="text-base font-bold tabular-nums">{sm.lower === null || sm.upper === null ? '—' : `${sm.lower.toFixed(2)}–${sm.upper.toFixed(2)}%`}</p><p className="text-[11px] text-ink-muted">{sm.asOf}</p></div>
+      </div>
+      <div className="mt-3 h-48 md:h-56">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={sm.chart} margin={{ top: 14, right: 12, bottom: 0, left: 0 }}>
+            <CartesianGrid stroke="var(--chart-grid)" strokeOpacity={0.5} vertical={false} />
+            <XAxis dataKey="date" tickFormatter={(d: string) => `${Number(d.slice(5, 7))}月`} minTickGap={28} tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} />
+            <YAxis domain={['auto', 'auto']} tick={{ fontSize: 10, fill: 'var(--chart-axis)' }} tickLine={false} axisLine={false} width={36} tickFormatter={(v: number) => v.toFixed(1)} />
+            {hawks.map((event) => <ReferenceLine key={`h${event.date}`} x={event.date} stroke="var(--chart-axis)" strokeDasharray="2 3" label={{ value: `🦅${event.nth}`, position: 'top', fontSize: 10 }} />)}
+            {sm.events.filter((event) => event.kind !== 'hawk').map((event) => <ReferenceLine key={`m${event.date}`} x={event.date} stroke="rgb(var(--loss))" strokeWidth={2} />)}
+            <Tooltip formatter={(v) => (typeof v === 'number' ? `${v.toFixed(2)}%` : String(v))} contentStyle={{ fontSize: 12 }} />
+            <Legend wrapperStyle={{ fontSize: 11 }} />
+            <Line name="2 年期" dataKey="y2" stroke="var(--viz-1)" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line name="10 年期" dataKey="y10" stroke="var(--viz-2)" strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line name="政策利率上限" dataKey="upper" stroke="var(--viz-3)" strokeWidth={2} dot={false} type="stepAfter" isAnimationActive={false} />
+            <Line name="政策利率下限" dataKey="lower" stroke="var(--viz-3)" strokeWidth={1} strokeDasharray="4 3" dot={false} type="stepAfter" isAnimationActive={false} />
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <p className="text-[11px] text-ink-muted">灰色虚线 🦅N = 第 N 次放鹰（2 年期一周涨 ≥ {BUY_RULES.hawkJumpBp}bp，市场突然多押加息）；红色实线 = 美联储真的动了利率。2 年期离政策利率越远，押的加息越多。</p>
+      {sm.events.length > 0 && (
+        <div className="mt-3 overflow-x-auto">
+          <p className="text-xs font-semibold text-ink-secondary">这一轮的时间表</p>
+          <table className="mt-1 w-full min-w-[30rem] text-xs tabular-nums" data-smart-timeline>
+            <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">日期</th><th className="pr-2 font-normal">发生了什么</th><th className="pr-2 font-normal">2 年期</th><th className="pr-2 font-normal">10 年期</th><th className="font-normal">纳指离高点</th></tr></thead>
+            <tbody>
+              {sm.events.map((event) => (
+                <tr key={`${event.kind}${event.date}`} className={`border-t border-neutral/20 ${event.kind === 'hawk' ? '' : 'font-bold text-loss'}`}>
+                  <td className="py-1 pr-2">{event.date}</td>
+                  <td className="pr-2">{event.kind === 'hawk' ? `🦅 第 ${event.nth} 次放鹰（一周 +${Math.round(event.moveBp)}bp）` : `🏛 美联储${event.kind === 'hike' ? '加息' : '降息'} ${Math.abs(event.moveBp)}bp`}</td>
+                  <td className="pr-2">{pct(event.y2)}</td>
+                  <td className="pr-2">{pct(event.y10)}</td>
+                  <td>{event.ndxFromHigh === null ? '—' : signed(event.ndxFromHigh, '%')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <details className="mt-3 border-t border-neutral/30 pt-2">
+        <summary className="cursor-pointer text-sm font-semibold text-ink-secondary">为什么是 75bp：回测</summary>
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full min-w-[30rem] text-xs tabular-nums">
+            <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">情况</th><th className="pr-2 font-normal">之后 3 个月纳指</th><th className="pr-2 font-normal">会跌</th><th className="pr-2 font-normal">6 个月里跌超 15%</th><th className="font-normal">1999 年起（近似）</th></tr></thead>
+            <tbody>
+              {SMART_MONEY_BACKTEST.map((row) => (
+                <tr key={row.key} className="border-t border-neutral/20">
+                  <td className="py-1 pr-2">{row.label}</td>
+                  <td className={`pr-2 font-bold ${row.site.fwd3m < 0 ? 'text-loss' : 'text-gain'}`}>{signed(row.site.fwd3m, '%')}</td>
+                  <td className="pr-2">{row.site.downOdds}%</td>
+                  <td className="pr-2">{row.site.crash15}%</td>
+                  <td className="text-ink-secondary">{signed(row.bill.fwd3m, '%')} · {row.bill.downOdds}% 会跌</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-1 text-[11px] text-ink-muted">2009–2026 每个交易日，按网站口径（2 年期 − 政策利率中值）；最后一列用 2 年期 − 3 个月国库券近似，从 1999 年算起。债券一动就清仓太早（3–9 月纳指还在涨），押到 75bp 以上才明显变差：就算标普已经跌过 10%，之后 3 个月还是多半在跌。当参考，不当保证。</p>
+        </div>
+      </details>
+    </section>
   );
 }
 
@@ -247,7 +346,7 @@ function BuyCard({ data }: { data: FedWatchData }) {
         <p className="mt-2 text-[11px] text-ink-muted">
           规则：3 个月内标普没跌到过 {BUY_RULES.fallenPct}%、市场却押加息 ≥ {BUY_RULES.hikeSpreadBp}bp → 在作对（回落到 {BUY_RULES.hikeExitBp}bp 以下才解除）；
           标普现在还在 −{BUY_RULES.fallenPct}% 以下、油价在涨或核心通胀在加速 → 先别急；3 个月内跌到过 {BUY_RULES.fallenPct}% 的其他情况 → 可以买
-          （反弹中但油价 / 通胀 / 加息押注还没退 → 只小额）；其余不动。
+          （反弹中但油价 / 通胀 / 加息押注还没退 → 只小额；押加息 ≥ {BUY_RULES.alarmSpreadBp}bp → 不准买，回落到 {BUY_RULES.alarmExitBp}bp 以下才解除）；其余不动。
           「放鹰」= 2 年期国债一周涨 ≥ {BUY_RULES.hawkJumpBp}bp。回测 2017–2026，当参考，不当保证。
         </p>
       </details>
@@ -663,6 +762,7 @@ export function FedPage({ view, data, loading, error }: {
   return (
     <section className="space-y-3 md:space-y-5" data-fed-page>
       <BuyCard data={data} />
+      <SmartMoneyCard data={data} view={view} />
       <CatalystCard data={data} today={todayInNewYork(new Date())} />
       <details className="group rounded-2xl border border-neutral/40 bg-surface-raised/60 p-3 md:p-4" data-fed-details>
         <summary className="cursor-pointer text-sm font-semibold text-ink-secondary">详细数据（利率灯、市场押注、通胀、就业、回放、规则）——想看再点开</summary>

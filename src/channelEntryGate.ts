@@ -11,6 +11,7 @@
 //   · QQQ 2000–2026：碰下沿就买，36% 的日子 12 个月后是亏的；照这个买 TQQQ，一半的日子之后又跌 50% 以上；
 //     SPY 跌 ≥10% 且 VIX ≥30（第 2 档）只有 11% 亏。所以通道下沿对指数只当参考线，不当买点。
 import type { DecisionAction } from './decisionAction';
+import type { SmartMoneyBlock } from './fedWatch';
 import { reviewedZ } from './decisionSignals';
 import type { Holding, QuantChannelAlert } from './types';
 
@@ -69,15 +70,29 @@ const money = (value: number) => `$${value.toFixed(2)}`;
 /** 总仓位和上限（positionGuard.ts）；capPct 为 null = 上限读不到 */
 export interface EntryPositionCap { positionPct: number; capPct: number | null }
 
-type EntryOptions = { symbol: string; held: boolean; fund: boolean; alert?: QuantChannelAlert; vix?: number | null; position?: EntryPositionCap | null };
+type EntryOptions = {
+  symbol: string; held: boolean; fund: boolean; alert?: QuantChannelAlert; vix?: number | null; position?: EntryPositionCap | null;
+  /** 聪明钱报警（fedWatch.smartMoneyBlock）：不准买；恐慌期只准正股、不加杠杆 */
+  fedBlock?: SmartMoneyBlock | null;
+};
 
 /**
  * 原来的规则说可以买时，个股还要收盘击穿下沿；没击穿 → 等；击穿了 → 按比下沿低多少分档。
+ * 再过债券报警（用户 2026-12-08）：押加息 ≥ 75bp → 不准买（恐慌期只准正股，第 3、4 档不开）。
  * 最后再过总仓位上限（用户 2026-12-08）：总仓位已到或超过上限 → 不加，只说明档位到了哪里。
  */
 export function applyChannelEntryGate(action: DecisionAction, options: EntryOptions): DecisionAction {
   const gated = channelLadderAction(action, options);
   if (options.fund || gated.kind !== 'buy') return gated;
+  if (options.fedBlock?.noBuy) {
+    return {
+      kind: 'wait',
+      label: `债券报警 · 不${options.held ? '加仓' : '建仓'}`,
+      reason: `通道档位到了（${gated.label}），但${options.fedBlock.text}`,
+      next: '等押加息回落到 50bp 以下，再按这一档买',
+      detail: gated.detail,
+    };
+  }
   const position = options.position;
   const cap = position?.capPct;
   if (!position || typeof cap !== 'number' || !Number.isFinite(position.positionPct) || position.positionPct + 1e-9 < cap) return gated;
@@ -114,7 +129,10 @@ function channelLadderAction(action: DecisionAction, options: EntryOptions): Dec
   const reason = `收盘击穿通道下沿${bandText}（Z ${z.toFixed(2)}），原买入条件也通过`;
   const vix = options.vix;
   const vixText = typeof vix === 'number' && Number.isFinite(vix) ? `VIX ${vix.toFixed(1)}` : 'VIX 读不到';
-  const step = hasBand && typeof close === 'number' && Number.isFinite(close) ? stockLadderStep(close, band, vix) : null;
+  const rawStep = hasBand && typeof close === 'number' && Number.isFinite(close) ? stockLadderStep(close, band, vix) : null;
+  // 债券报警的恐慌期：只准正股，第 3、4 档（杠杆、期权）不开
+  const fedLever = options.fedBlock?.noLever === true && rawStep !== null && rawStep.tier >= 3;
+  const step = fedLever && rawStep ? { tier: 2 as const, belowPct: rawStep.belowPct, leverBlocked: true } : rawStep;
   const at = (pct: number) => (hasBand ? `（${money(band * (1 - pct / 100))}）` : '');
   const { ladder, leverVix, firstBuyPct, furtherDropPct } = CHANNEL_ENTRY_RULES;
   if (!options.held) {
@@ -131,7 +149,7 @@ function channelLadderAction(action: DecisionAction, options: EntryOptions): Dec
     return { kind: 'buy', label: `已击穿下沿 · 第 1 档：${ladder[0].add}`, reason, next: '读不到收盘价，只按第 1 档：正股 5%，不加杠杆', detail: action.detail };
   }
   const below = step.belowPct.toFixed(0);
-  const blocked = step.leverBlocked ? `价格已经到第 3 档，但 ${vixText} 不到 ${leverVix}，杠杆不开；` : '';
+  const blocked = fedLever ? '价格已经到第 3 档，但债券还押加息超 75bp，杠杆不开；' : step.leverBlocked ? `价格已经到第 3 档，但 ${vixText} 不到 ${leverVix}，杠杆不开；` : '';
   const byTier: Record<1 | 2 | 3 | 4, { label: string; next: string }> = {
     1: { label: `已击穿下沿 · 第 1 档：${ladder[0].add}`, next: `不加杠杆。比下沿再低 ${ladder[1].belowPct}%${at(ladder[1].belowPct)}才到第 2 档` },
     2: {

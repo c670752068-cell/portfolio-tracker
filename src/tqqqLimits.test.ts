@@ -111,3 +111,18 @@ describe('QQQ 通道那把锁（2026-12-08）：和分档、总仓位、Beta 一
     expect(limits.room).toBeLessThanOrEqual(5_000);
   });
 });
+
+describe('债券报警（押加息 ≥ 75bp）：TQQQ 不开', () => {
+  const fed = { noBuy: true, noLever: true, text: '债券还押加息 92bp（≥ 75bp，聪明钱报警）：不准买入', short: '债券报警：押加息 92bp' };
+  it('报警时 TQQQ 给 0，先报债券', () => {
+    const limits = tqqqLimits({ gate: OPEN, metrics, guard: guard(30), beta: beta(0.5), tqqqBeta: 3.8, fed })!;
+    expect(limits.room).toBe(0);
+    expect(limits.binding).toBe('fed');
+    expect(limits.fed).toBe(fed);
+    expect(tqqqLimitNote(limits, money)).toContain('债券报警卡住了');
+  });
+  it('没报警不加这一条', () => {
+    const limits = tqqqLimits({ gate: OPEN, metrics, guard: guard(30), beta: beta(0.5), tqqqBeta: 3.8, fed: null })!;
+    expect(limits.lines.some((l) => l.kind === 'fed')).toBe(false);
+  });
+});

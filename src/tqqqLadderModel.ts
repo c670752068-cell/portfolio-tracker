@@ -237,6 +237,7 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   else if (blocked) tqqqDetail = blocked;
   else if (limits?.pending) tqqqDetail = '总仓位、Beta 核对中';
   else if (!gateIsOpen(gate)) tqqqDetail = '分档未开放';
+  else if (limits?.binding === 'fed' && limits.fed) tqqqDetail = limits.fed.short;
   else if (limits?.binding === 'channel' && limits.channel && limits.channel.capPct <= 0) tqqqDetail = limits.channel.short;
   else if ((stepNow?.tqqq ?? 0) <= 0) tqqqDetail = '这一步不开';
   else tqqqDetail = bindingLabel ? `${bindingLabel}额度用尽` : '分档额度用尽';
@@ -245,21 +246,25 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   // QQQM：这一步给 0 就只做定投；给了就看手里的 QQQM 到没到这一步的上限
   const stepQqqmPct = stepNow?.qqqm ?? 0;
   const qqqmRoom = nav > 0 ? Math.max(0, (stepQqqmPct / 100) * nav - qqqmCommitted) : 0;
-  const qqqmAllowed = !blocked && !checking && tier !== null && stepQqqmPct > 0 && qqqmRoom > 0;
+  // 聪明钱报警：不准买（恐慌期例外，正股 QQQM 照阶梯）
+  const fedNoBuy = limits?.fed?.noBuy ?? false;
+  const qqqmAllowed = !blocked && !checking && !fedNoBuy && tier !== null && stepQqqmPct > 0 && qqqmRoom > 0;
   let qqqmDetail: string;
   if (blocked) qqqmDetail = blocked;
+  else if (fedNoBuy && limits?.fed && stepQqqmPct > 0) qqqmDetail = limits.fed.short;
   else if (checking || tier === null) qqqmDetail = '总仓位、Beta 核对中';
   else if (stepQqqmPct <= 0) qqqmDetail = '只做定投';
   else qqqmDetail = qqqmAllowed ? '最多' : `已到这一步 ${stepQqqmPct}%`;
   // QQQ 期权：还要 QQQ 比下沿低 5%（二次击穿）、标普确认（2026-12-08 用户定）
   const channelOptionsOk = limits?.channel ? limits.channel.optionsOk : true;
-  const optionsAllowed = !blocked && !checking && stepOptionPct > 0 && channelOptionsOk && !(optionLine?.overLimit ?? false) && optionRoom > 0;
+  const optionsAllowed = !blocked && !checking && !limits?.fed && stepOptionPct > 0 && channelOptionsOk && !(optionLine?.overLimit ?? false) && optionRoom > 0;
   let optionDetail: string;
   if (optionLine?.overLimit) optionDetail = '期权预算已超';
   else if (optionsAllowed) optionDetail = '最多';
   else if (blocked) optionDetail = blocked;
   else if (checking) optionDetail = '总仓位、Beta 核对中';
   else if (stepOptionPct <= 0) optionDetail = '这一步不买';
+  else if (limits?.fed) optionDetail = limits.fed.short;
   else if (!channelOptionsOk) optionDetail = '等 QQQ 二次击穿';
   else optionDetail = '这一步额度用尽';
   const decisions: Decision[] = [

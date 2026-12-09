@@ -425,6 +425,9 @@ export const BUY_RULES = {
   hikeSpreadBp: 25,
   /** 「作对」亮了以后，押注回落到这个以下才解除 */
   hikeExitBp: 15,
+  /** 聪明钱报警（2026-12-08 用户要求）：押加息 ≥ 75bp → 不准买入；回落到 50bp 以下才解除 */
+  alarmSpreadBp: 75,
+  alarmExitBp: 50,
   hawkJumpBp: 15,
   hawkJumpDays: 5,
   /** 两次放鹰至少隔 15 个交易日，不重复数 */
@@ -452,10 +455,14 @@ export const BUY_BACKTEST = {
   all: { days: 2328, fwd3m: 5.5, downOdds: 27, worstDrop: -4.0 },
   fight: { days: 463, fwd3m: 0.1, downOdds: 50, worstDrop: -7.0 },
   hold: { days: 1019, fwd3m: 5.4, downOdds: 23, worstDrop: -4.3 },
-  wait: { days: 134, fwd3m: -1.9, downOdds: 55, worstDrop: -11.3 },
+  wait: { days: 331, fwd3m: 3.4, downOdds: 40, worstDrop: -7.0 },
   buy: { days: 300, fwd3m: 13.3, downOdds: 4, worstDrop: -0.9 },
-  /** 可以买里的「小额」：反弹中，但油价 / 通胀 / 加息押注还没退 */
-  buySmall: { days: 412, fwd3m: 6.1, downOdds: 15, worstDrop: -3.7 },
+  /** 可以买里的「小额」：反弹中，但油价 / 通胀 / 加息押注还没退（2026-12-08 起押加息 ≥ 75bp 的日子不算，改成不准买） */
+  buySmall: { days: 215, fwd3m: 7.9, downOdds: 2, worstDrop: -2.8 },
+  /** 先别急里因为聪明钱报警（押加息 ≥ 75bp）不准买的日子；改规则前这些日子大多算「小额买」 */
+  waitAlarm: { days: 292, fwd3m: 2.6, downOdds: 43, worstDrop: -7.5 },
+  /** 作对 + 聪明钱报警：跑 */
+  fightAlarm: { days: 146, fwd3m: -6.8, downOdds: 84, worstDrop: -13.6 },
 } as const;
 
 /** 回测：2016–2026 共 53 次放鹰，按同一轮第几次分（纳指之后 3 个月） */
@@ -526,6 +533,8 @@ export interface BuyPoint {
   claimsRisePct: number | null;
   hySpread: number | null;
   checks: { fallen: boolean; noHikes: boolean; oilOk: boolean | null; inflOk: boolean | null; jobsSoft: boolean | null; creditOk: boolean | null };
+  /** 聪明钱报警：押加息 ≥ 75bp（回落到 50bp 以下才解除）→ 不准买入 */
+  smartAlarm: boolean;
   /** 纳指收盘（回看用） */
   ndx: number | null;
 }
@@ -618,16 +627,18 @@ export function buyHistory(data: FedWatchData | null, from = '2026-01-01', rules
     const inflOk = core ? core.ann3 <= core.yoy + rules.inflSlackPp || core.ann3 <= rules.inflOkPct : null;
     const creditOk = hySpread === null ? null : hySpread < rules.creditStressPct;
     const stillFighting = out.at(-1)?.answer === 'fight' && spreadBp !== null && spreadBp >= rules.hikeExitBp;
+    const smartAlarm = spreadBp !== null && (spreadBp >= rules.alarmSpreadBp || ((out.at(-1)?.smartAlarm ?? false) && spreadBp >= rules.alarmExitBp));
     const macroOk = oilOk !== false && inflOk !== false;
     let answer: BuyAnswer = 'hold';
     if (!fallen && (!noHikes || stillFighting)) answer = 'fight';
     else if (fallenNow && !macroOk) answer = 'wait';
-    else if (fallen) answer = 'buy';
+    else if (fallen) answer = smartAlarm ? 'wait' : 'buy';
     out.push({
       date, answer, small: answer === 'buy' && (!macroOk || !noHikes), spxFromHigh, troughPct, troughDate, ndxFromHigh, spreadBp, hawkCount, lastHawk: hawkRow?.last ?? null, hawkRecent,
       oil, oilChangePct, coreMonth: core?.month ?? null, coreYoy: core?.yoy ?? null, core3m: core?.ann3 ?? null,
       unemployment: jobs.unemployment, claimsRisePct: jobs.claimsRisePct, hySpread,
       checks: { fallen, noHikes, oilOk, inflOk, jobsSoft: jobs.soft, creditOk },
+      smartAlarm,
       ndx: valueAt(series.NASDAQ100, date),
     });
   });
@@ -657,7 +668,9 @@ export function buyText(point: BuyPoint): BuyText {
       return {
         title: '是，现在买就是在跟美联储作对',
         why: `${fallenText}——还没跌到 10%，市场就${hikes.replace('市场', '')}${point.hawkCount > 0 ? `，这一轮第 ${point.hawkCount} 次放鹰` : ''}`,
-        action: '拿了利润先走：清掉 3 倍杠杆和期权，正股减仓。等市场真跌下来、美联储没理由再紧了，再按阶梯买回来',
+        action: point.smartAlarm
+          ? '跑：清掉 3 倍杠杆和期权，正股减仓，不准买入。押加息已经超过 75bp、标普还没跌过一轮，2017 年以来这种时候之后 3 个月纳指 84% 会跌'
+          : '拿了利润先走：清掉 3 倍杠杆和期权，正股减仓。等市场真跌下来、美联储没理由再紧了，再按阶梯买回来',
       };
     case 'buy': {
       const fell = troughText(point);
@@ -680,6 +693,13 @@ export function buyText(point: BuyPoint): BuyText {
       };
     }
     case 'wait': {
+      if (point.smartAlarm) {
+        return {
+          title: '跌过一轮了，但聪明钱还在押大幅加息——不准买',
+          why: `${troughText(point)}；但${hikes}，超过 ${BUY_RULES.alarmSpreadBp}bp 报警线`,
+          action: `不准买入：正股、杠杆、期权、TQQQ 都不加。等押加息回落到 ${BUY_RULES.alarmExitBp}bp 以下再按阶梯买；VIX ≥ 30 的恐慌期只准正股小额`,
+        };
+      }
       const reasons = [point.checks.oilOk === false ? `油价 3 个月 ${pctText(point.oilChangePct)}` : '', point.checks.inflOk === false ? '核心通胀在加速' : ''].filter(Boolean).join('、');
       return {
         title: '市场跌了，但美联储还没理由停——先别急',
@@ -803,12 +823,17 @@ export interface FedLadderNote {
  * 接到分档上：和美联储页同一个答案（现在买是不是在跟美联储作对）。
  *   · 恐慌档（第 2 档以上）：用户定的规则——恐慌就按阶梯分批买，不看加息；只有「先别急」时提醒小额。
  */
-export function fedLadderNote(point: Pick<BuyPoint, 'answer' | 'small'> | null | undefined, tier: number | null | undefined): FedLadderNote | null {
+export function fedLadderNote(point: (Pick<BuyPoint, 'answer' | 'small'> & { smartAlarm?: boolean }) | null | undefined, tier: number | null | undefined): FedLadderNote | null {
   const answer = point?.answer;
   if (!answer || answer === 'hold') return null;
   const panic = tier != null && tier >= 2;
   if (answer === 'fight') {
     return { level: 'fight', short: '现在买 = 跟美联储作对：没跌过一轮还押加息', text: '现在买就是在跟美联储作对：标普 3 个月内没跌到过 10%，市场还押着加息。2017 年以来这种时候，之后 3 个月纳指一半会跌（在高位时 72%）。拿了利润先走，清掉 3 倍杠杆和期权，正股减仓' };
+  }
+  if (answer === 'wait' && point?.smartAlarm) {
+    return panic
+      ? { level: 'wait', short: '恐慌了，但债券还押大幅加息：只准正股小额', text: '已经恐慌了，但债券还押着 75bp 以上的加息（聪明钱报警）：只准按阶梯买正股小额，不加杠杆、不开 TQQQ、不买期权' }
+      : { level: 'wait', short: '聪明钱报警：押加息超 75bp，不准买', text: '债券还押着 75bp 以上的加息（聪明钱报警）：不准买入。历史上这时候就算标普已经跌过 10%，之后 3 个月纳指中位数还是跌的' };
   }
   if (answer === 'wait') {
     return { level: 'wait', short: '跌了但美联储还没理由停：先别急', text: panic ? '已经恐慌了，但油价 / 通胀还在给美联储加息的理由：按阶梯只买小额，别一次打满' : '市场还在跌，油价 / 通胀还在给美联储加息的理由——现在买还是在作对，先别急' };
@@ -817,4 +842,132 @@ export function fedLadderNote(point: Pick<BuyPoint, 'answer' | 'small'> | null |
     return { level: 'buy', short: '跌过一轮了：可以小额买，不加杠杆', text: '已经跌过一轮，美联储的话起效了：可以按阶梯小额买，不加杠杆、不买期权。通胀 / 加息押注还没退，可能还有第二跌，留好子弹' };
   }
   return { level: 'buy', short: '不算跟美联储作对：可以按阶梯买', text: '不算跟美联储作对：市场已经认输，油价和通胀也没给美联储加息的理由。按分档阶梯分批买，别一次打满' };
+}
+
+// ── 聪明钱：债券在押什么？（2026-12-08 用户要求）──
+//   债券市场（2 年期国债）总是比美联储先动：2026 年 3/5 第一次放鹰，美联储 9/17 才真加息。股市反应得更晚，这期间纳指还在涨。
+//   所以不是债券一动就清仓，而是看押注有多大：押加息（2 年期 − 政策利率中值）≥ 75bp → 报警，不准买入（回落到 50bp 以下才解除）；
+//   标普还没跌过 10% 就报警 → 跑（清杠杆和期权、正股减仓）。VIX ≥ 30 的恐慌期例外：只准正股小额，不加杠杆。
+
+/**
+ * 回测（纳指 100 / QQQ，每个交易日，之后 3 个月、6 个月；crash15 = 之后 6 个月里跌超 15% 的比例）。
+ * site = 网站口径（2 年期 − 政策利率中值，2009–2026）；bill = 2 年期 − 3 个月国库券（财政部数据，1999–2026，近似）。
+ * 「跌过」= 3 个月内标普离一年高点跌到过 10%；恐慌 = VIX ≥ 30 且标普离高点 ≥ 10%。脚本：scratchpad smart_bt4.py。
+ */
+export const SMART_MONEY_BACKTEST = [
+  { key: 'calm', label: '押加息 < 50bp', site: { days: 1959, fwd3m: 6.6, downOdds: 16, fwd6m: 13.1, crash15: 11 }, bill: { days: 4059, fwd3m: 5.8, downOdds: 23, fwd6m: 11.1, crash15: 15 } },
+  { key: 'watch', label: '50–75bp', site: { days: 309, fwd3m: 5.9, downOdds: 27, fwd6m: 10.3, crash15: 25 }, bill: { days: 1500, fwd3m: 2.9, downOdds: 34, fwd6m: 5.9, crash15: 22 } },
+  { key: 'alarmHigh', label: '≥ 75bp，标普还没跌过 10%', site: { days: 118, fwd3m: -6.4, downOdds: 71, fwd6m: -4.0, crash15: 68 }, bill: { days: 575, fwd3m: 1.1, downOdds: 46, fwd6m: 4.3, crash15: 11 } },
+  { key: 'alarmFallen', label: '≥ 75bp，标普跌过 10%，VIX < 30', site: { days: 178, fwd3m: -3.0, downOdds: 61, fwd6m: -3.6, crash15: 35 }, bill: { days: 524, fwd3m: -6.5, downOdds: 61, fwd6m: -8.0, crash15: 57 } },
+  { key: 'alarmPanic', label: '≥ 75bp，恐慌（VIX ≥ 30）', site: { days: 40, fwd3m: 1.2, downOdds: 45, fwd6m: -0.7, crash15: 32 }, bill: { days: 143, fwd3m: 0.8, downOdds: 50, fwd6m: 14.4, crash15: 40 } },
+  { key: 'calmPanic', label: '对照：< 75bp 的恐慌', site: { days: 70, fwd3m: 24.8, downOdds: 0, fwd6m: 38.6, crash15: 9 }, bill: { days: 394, fwd3m: 15.2, downOdds: 8, fwd6m: 24.3, crash15: 12 } },
+] as const;
+
+export type SmartMoneyLevel = 'calm' | 'watch' | 'alarm';
+
+export interface SmartMoneyEvent {
+  date: string;
+  kind: 'hawk' | 'hike' | 'cut';
+  /** 放鹰：这一轮第几次 */
+  nth?: number;
+  /** 放鹰：2 年期一周涨了多少；加/降息：动了多少 bp */
+  moveBp: number;
+  y2: number | null;
+  y10: number | null;
+  ndxFromHigh: number | null;
+}
+
+export interface SmartMoneyView {
+  asOf: string;
+  spreadBp: number | null;
+  y2: number | null;
+  y10: number | null;
+  upper: number | null;
+  lower: number | null;
+  level: SmartMoneyLevel;
+  /** 这一轮第 1 次放鹰的日子；没在一轮里 = null */
+  roundStart: string | null;
+  /** 这一轮之后美联储第一次真加息 */
+  firstHike: string | null;
+  /** 债券比美联储早了多少天（没加息 = 到今天押了多少天） */
+  leadDays: number | null;
+  /** 这一轮期间纳指从起点涨到最高涨了多少、哪天 */
+  ndxRun: { fromPct: number; peakDate: string } | null;
+  y2Start: number | null;
+  y10Start: number | null;
+  events: SmartMoneyEvent[];
+  chart: { date: string; y2: number | null; y10: number | null; upper: number | null; lower: number | null }[];
+}
+
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY);
+
+export function smartMoneyView(data: FedWatchData | null, alarm: boolean | null = null, rules = BUY_RULES): SmartMoneyView | null {
+  const series = data?.series;
+  const dgs2 = series?.DGS2;
+  if (!series || !dgs2?.length) return null;
+  const asOf = dgs2[dgs2.length - 1][0];
+  const y2 = dgs2[dgs2.length - 1][1];
+  const upper = valueAt(series.DFEDTARU, asOf);
+  const lower = valueAt(series.DFEDTARL, asOf);
+  const spreadBp = upper !== null && lower !== null ? (y2 - (upper + lower) / 2) * 100 : null;
+  const level: SmartMoneyLevel = alarm || (spreadBp !== null && spreadBp >= rules.alarmSpreadBp) ? 'alarm' : spreadBp !== null && spreadBp >= rules.alarmExitBp ? 'watch' : 'calm';
+  const hawk = hawkTurns(dgs2, rules);
+  const count = hawk.at(-1)?.count ?? 0;
+  const hawkEvents = hawk.filter((row) => row.last && row.last.date === row.date).map((row) => row.last as HawkTurn);
+  const round = count > 0 ? hawkEvents.slice(-count) : [];
+  const roundStart = round[0]?.date ?? null;
+  const moves: SmartMoneyEvent[] = [];
+  const up = series.DFEDTARU ?? [];
+  for (let i = 1; i < up.length; i += 1) {
+    if (up[i][1] === up[i - 1][1]) continue;
+    const diff = Math.round((up[i][1] - up[i - 1][1]) * 100);
+    moves.push({ date: up[i][0], kind: diff > 0 ? 'hike' : 'cut', moveBp: diff, y2: valueAt(dgs2, up[i][0]), y10: valueAt(series.DGS10, up[i][0]), ndxFromHigh: fromHigh(series.NASDAQ100, up[i][0]) });
+  }
+  const firstHike = roundStart ? moves.find((move) => move.kind === 'hike' && move.date > roundStart)?.date ?? null : null;
+  const leadDays = roundStart ? daysBetween(roundStart, firstHike ?? asOf) : null;
+  let ndxRun: SmartMoneyView['ndxRun'] = null;
+  const ndx = series.NASDAQ100 ?? [];
+  if (roundStart) {
+    const base = valueAt(ndx, roundStart);
+    const after = ndx.filter(([date]) => date >= roundStart);
+    const peak = after.reduce<[string, number] | null>((best, row) => (best === null || row[1] > best[1] ? row : best), null);
+    if (base && peak) ndxRun = { fromPct: (peak[1] / base - 1) * 100, peakDate: peak[0] };
+  }
+  const events: SmartMoneyEvent[] = [
+    ...round.map((turn) => ({ date: turn.date, kind: 'hawk' as const, nth: turn.nth, moveBp: turn.jumpBp, y2: valueAt(dgs2, turn.date), y10: valueAt(series.DGS10, turn.date), ndxFromHigh: fromHigh(series.NASDAQ100, turn.date) })),
+    ...moves.filter((move) => roundStart !== null && move.date >= roundStart),
+  ].sort((a, b) => a.date.localeCompare(b.date));
+  const from = shiftDays(roundStart ?? shiftDays(asOf, -300), -45);
+  const chart = dgs2.filter(([date]) => date >= from).map(([date, value]) => ({
+    date, y2: value, y10: valueAt(series.DGS10, date), upper: valueAt(series.DFEDTARU, date), lower: valueAt(series.DFEDTARL, date),
+  }));
+  return {
+    asOf, spreadBp, y2, y10: valueAt(series.DGS10, asOf), upper, lower, level, roundStart, firstHike, leadDays, ndxRun,
+    y2Start: roundStart ? valueAt(dgs2, roundStart) : null, y10Start: roundStart ? valueAt(series.DGS10, roundStart) : null, events, chart,
+  };
+}
+
+/** 「聪明钱提前动了」那一句 */
+export function smartMoneyLead(view: SmartMoneyView): string | null {
+  if (!view.roundStart || view.leadDays === null) return null;
+  const md = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
+  const run = view.ndxRun && view.ndxRun.fromPct >= 1 ? `；这期间纳指还涨了 ${view.ndxRun.fromPct.toFixed(0)}%（到 ${md(view.ndxRun.peakDate)}）——股市比债券反应得晚` : '';
+  const start = view.y2Start !== null ? `（2 年期 ${view.y2Start.toFixed(2)}%）` : '';
+  if (view.firstHike) {
+    return `聪明钱提前动了：${md(view.roundStart)} 债券开始押加息${start}，美联储 ${md(view.firstHike)} 才真加息——早了 ${view.leadDays} 天（约 ${Math.round(view.leadDays / 30)} 个月）${run}`;
+  }
+  return `聪明钱已经押加息 ${view.leadDays} 天了：从 ${md(view.roundStart)} 第 1 次放鹰起${start}，美联储还没真加息${run}`;
+}
+
+/** 个股、TQQQ 的买入锁：聪明钱报警时不准买；恐慌期（VIX ≥ 30 且标普离高点 ≥ 10%）只准正股小额、不加杠杆 */
+export interface SmartMoneyBlock { noBuy: boolean; noLever: boolean; text: string; short: string }
+
+export function smartMoneyBlock(point: Pick<BuyPoint, 'smartAlarm' | 'spreadBp'> | null | undefined, vix: number | null | undefined, spyDrawdownPct: number | null | undefined): SmartMoneyBlock | null {
+  if (!point?.smartAlarm) return null;
+  const bp = point.spreadBp === null ? '' : ` ${Math.round(point.spreadBp)}bp`;
+  const panic = typeof vix === 'number' && vix >= 30 && typeof spyDrawdownPct === 'number' && spyDrawdownPct <= -10;
+  if (panic) {
+    return { noBuy: false, noLever: true, short: '债券报警 · 恐慌期只准正股', text: `债券还押加息${bp}（≥ 75bp，聪明钱报警），但已经恐慌（VIX ≥ 30）：只准正股小额，不加杠杆、不开 TQQQ、不买期权` };
+  }
+  return { noBuy: true, noLever: true, short: `债券报警：押加息${bp}`, text: `债券还押加息${bp}（≥ 75bp，聪明钱报警）：不准买入，等回落到 50bp 以下` };
 }

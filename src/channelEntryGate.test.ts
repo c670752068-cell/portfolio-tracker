@@ -90,6 +90,28 @@ describe('总仓位上限：到上限后个股不提示加仓', () => {
   });
 });
 
+describe('债券报警（押加息 ≥ 75bp）：个股不准买；恐慌期只准正股', () => {
+  const noBuy = { noBuy: true, noLever: true, text: '债券还押加息 92bp（≥ 75bp，聪明钱报警）：不准买入，等回落到 50bp 以下', short: '债券报警' };
+  const panic = { noBuy: false, noLever: true, text: '恐慌期只准正股', short: '债券报警 · 恐慌期只准正股' };
+  it('报警：击穿了也不买，说明档位', () => {
+    const out = applyChannelEntryGate(buy, { symbol: 'FAKE', held: true, fund: false, alert: alert(-2, 100, 78), vix: 25, fedBlock: noBuy });
+    expect(out.kind).toBe('wait');
+    expect(out.label).toBe('债券报警 · 不加仓');
+    expect(out.reason).toContain('第 2 档');
+    expect(applyChannelEntryGate(buy, { symbol: 'FAKE', held: false, fund: false, alert: alert(-2), fedBlock: noBuy }).label).toBe('债券报警 · 不建仓');
+  });
+  it('恐慌期：第 3、4 档降到第 2 档，不开杠杆', () => {
+    const out = applyChannelEntryGate(buy, { symbol: 'FAKE', held: true, fund: false, alert: alert(-3, 100, 65), vix: 40, fedBlock: panic });
+    expect(out.kind).toBe('buy');
+    expect(out.label).toBe('比下沿低 35% · 第 2 档：再加正股 5%');
+    expect(out.next).toContain('债券还押加息超 75bp，杠杆不开');
+  });
+  it('没击穿还是写没击穿；基金不走这把锁', () => {
+    expect(applyChannelEntryGate(buy, { symbol: 'FAKE', held: true, fund: false, alert: alert(-1), fedBlock: noBuy }).label).toBe('没击穿下沿 · 不加仓');
+    expect(applyChannelEntryGate(buy, { symbol: 'QQQ', held: true, fund: true, alert: alert(-2), fedBlock: noBuy })).toBe(buy);
+  });
+});
+
 describe('哪些算基金', () => {
   it('常见指数 / ETF / 杠杆 ETF，或持仓里标成基金的', () => {
     expect(isFundSymbol('qqq')).toBe(true);

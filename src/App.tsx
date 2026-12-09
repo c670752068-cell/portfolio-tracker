@@ -4,7 +4,7 @@ import { ShameRails } from './components/ShameRails';
 import { FedPage } from './components/FedPage';
 import { CrashMotto, CrashWatermark } from './components/CrashMotto';
 import { tqqqChannelCap } from './channelEntryGate';
-import { fedLadderNote } from './fedWatch';
+import { fedLadderNote, smartMoneyBlock } from './fedWatch';
 import { useFedWatch } from './useFedWatch';
 import { QqqSpyGapOverview } from './components/QqqSpyGap';
 import { buildLadderModel } from './tqqqLadderModel';
@@ -505,12 +505,17 @@ export default function App() {
   const tqqqChannel = useMemo(() => tqqqChannelCap({
     qqq: channelAlerts?.QQQ, spy: channelAlerts?.SPY, spyDrawdownPct: tqqqGate?.spy?.drawdownPct ?? null, vix: tqqqGate?.vix?.close ?? null,
   }), [channelAlerts, tqqqGate]);
-  const tqqqLimitState = useMemo(() => tqqqLimits({
-    gate: tqqqGate, metrics, guard: capGuard, beta: portfolioBeta,
-    tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear', channel: tqqqChannel,
-  }), [tqqqGate, metrics, capGuard, portfolioBeta, betaStats, regime, tqqqChannel]);
   // 美联储页的结论：卖出档用它判断「债券报警没有」（报警才卖完），分档也用它
   const fedWatch = useFedWatch();
+  // 聪明钱报警（押加息 ≥ 75bp）：个股、TQQQ、QQQM、期权都不准买；恐慌期只准正股
+  const fedBlock = useMemo(
+    () => smartMoneyBlock(fedWatch.view?.buy, tqqqGate?.vix?.close ?? null, tqqqGate?.spy?.drawdownPct ?? null),
+    [fedWatch.view, tqqqGate],
+  );
+  const tqqqLimitState = useMemo(() => tqqqLimits({
+    gate: tqqqGate, metrics, guard: capGuard, beta: portfolioBeta,
+    tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear', channel: tqqqChannel, fed: fedBlock,
+  }), [tqqqGate, metrics, capGuard, portfolioBeta, betaStats, regime, tqqqChannel, fedBlock]);
   const sellWatch = useMemo(() => buildSellWatch({
     alerts: channelAlerts, metrics, held: heldTechnicalSymbols(portfolio.holdings),
     nameOf: (symbol) => technicalSymbolName(symbol, portfolio.holdings, quantAnalysis?.growth_watchlist?.names),
@@ -900,6 +905,7 @@ export default function App() {
             positionBadge={capBadge}
             tqqqLimitNote={tqqqLimitText}
             positionCap={capGuard}
+            fedBlock={fedBlock}
             initialSymbol={decisionSymbol}
             snapshot={quantAnalysis}
             onDirtyChange={setValuationEditorDirty}

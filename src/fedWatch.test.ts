@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   beijingTime, buildFedView, expectationView, fedLadderNote, fomcReleaseAt, inflationBreakdown, marketPricing, meetingReaction, meetingsAround,
   buyHistory, buyOutcome, buyText, hawkTurns, oilBaseEffect, withLiveIndex, rateHistory, recessionCheck, valueAt,
+  smartMoneyBlock, smartMoneyLead, smartMoneyView,
   type BuyPoint, type FedWatchData, type FredSeries,
 } from './fedWatch';
 
@@ -269,6 +270,80 @@ describe('现在买，是在跟美联储作对吗', () => {
     // 跌过的那天超过 3 个月（63 个交易日），又回到押加息 → 在作对
     const old = last(makeData(500, { spx: (i) => (i < 300 ? 100 : i < 340 ? 85 : 99), y2: () => 4.4 }));
     expect(old.answer).toBe('fight');
+  });
+
+  it('聪明钱报警：跌过一轮了，但押加息 ≥ 75bp → 不准买（不是小额买）', () => {
+    const point = last(makeData(400, { spx: (i) => (i < 300 ? 100 : i < 340 ? 85 : 95), y2: () => 4.7 }));
+    expect(point.spreadBp).toBeCloseTo(82.5);
+    expect(point.smartAlarm).toBe(true);
+    expect(point.answer).toBe('wait');
+    expect(point.small).toBe(false);
+    expect(buyText(point).title).toContain('不准买');
+    expect(buyText(point).action).toContain('TQQQ 都不加');
+  });
+
+  it('聪明钱报警回落到 50–75bp 还亮着，跌破 50bp 才解除', () => {
+    const spx = (i: number) => (i < 300 ? 100 : i < 340 ? 85 : 95);
+    const points = buyHistory(makeData(400, { spx, y2: (i) => (i < 370 ? 4.7 : i < 385 ? 4.5 : 4.3) }), '2025-12-01');
+    const at = (i: number) => points.find((point) => point.date === days(400, START)[i]) as BuyPoint;
+    expect(at(375).spreadBp).toBeCloseTo(62.5);
+    expect(at(375).smartAlarm).toBe(true);
+    expect(at(375).answer).toBe('wait');
+    expect(at(395).smartAlarm).toBe(false);
+    expect(at(395)).toMatchObject({ answer: 'buy', small: true });
+    // 一开始就在 50–75bp：没报警
+    expect(last(makeData(400, { spx, y2: () => 4.5 })).smartAlarm).toBe(false);
+  });
+
+  it('没跌过一轮 + 押加息 ≥ 75bp → 跑', () => {
+    const point = last(makeData(400, { spx: () => 100, y2: () => 4.7 }));
+    expect(point).toMatchObject({ answer: 'fight', smartAlarm: true });
+    expect(buyText(point).action).toContain('跑');
+  });
+
+  it('聪明钱的买入锁：没报警不管；报警不准买；恐慌期（VIX ≥ 30 且标普 −10%）只准正股', () => {
+    expect(smartMoneyBlock({ smartAlarm: false, spreadBp: 60 }, 20, -5)).toBeNull();
+    expect(smartMoneyBlock(null, 20, -5)).toBeNull();
+    expect(smartMoneyBlock({ smartAlarm: true, spreadBp: 92 }, 23, -7)).toMatchObject({ noBuy: true, noLever: true });
+    expect(smartMoneyBlock({ smartAlarm: true, spreadBp: 92 }, 23, -7)?.short).toContain('92bp');
+    expect(smartMoneyBlock({ smartAlarm: true, spreadBp: 92 }, 32, -12)).toMatchObject({ noBuy: false, noLever: true });
+    expect(smartMoneyBlock({ smartAlarm: true, spreadBp: 92 }, 32, -6)?.noBuy).toBe(true);
+    expect(fedLadderNote({ answer: 'wait', small: false, smartAlarm: true }, 0)?.text).toContain('不准买入');
+    expect(fedLadderNote({ answer: 'wait', small: false, smartAlarm: true }, 2)?.text).toContain('只准按阶梯买正股小额');
+  });
+
+  it('聪明钱时间表：第 1 次放鹰到美联储真加息早了多少天；这期间纳指还在涨', () => {
+    const dates = days(260, START);
+    const y2 = (i: number) => (i < 100 ? 3.6 : i < 150 ? 3.8 : 4.0);
+    const data: FedWatchData = {
+      fetchedAt: '', errors: [], mpt: null,
+      series: {
+        DGS2: dates.map((date, i) => [date, y2(i)]),
+        DGS10: dates.map((date, i) => [date, y2(i) + 0.4]),
+        DFEDTARU: [['2024-01-01', 4], [dates[200], 4.25]],
+        DFEDTARL: [['2024-01-01', 3.75], [dates[200], 4]],
+        NASDAQ100: dates.map((date, i) => [date, i < 180 ? 1000 + i : 1180 - (i - 180)]),
+      },
+    };
+    const view = smartMoneyView(data);
+    expect(view?.roundStart).toBe(dates[100]);
+    expect(view?.firstHike).toBe(dates[200]);
+    expect(view?.leadDays).toBe(100);
+    expect(view?.events.map((event) => event.kind)).toEqual(['hawk', 'hawk', 'hike']);
+    expect(view?.events[2].moveBp).toBe(25);
+    expect(view?.y10Start).toBeCloseTo(4.2);
+    expect(view?.level).toBe('calm');
+    const lead = smartMoneyLead(view!);
+    expect(lead).toContain('聪明钱提前动了');
+    expect(lead).toContain('早了 100 天');
+    expect(lead).toContain('纳指还涨了 7%（到 6/30）');
+    // 还没加息：说押了多少天
+    const noHike = smartMoneyView({ ...data, series: { ...data.series, DFEDTARU: [['2024-01-01', 4]], DFEDTARL: [['2024-01-01', 3.75]] } });
+    expect(noHike?.firstHike).toBeNull();
+    expect(smartMoneyLead(noHike!)).toContain('美联储还没真加息');
+    // 押加息 ≥ 75bp → 报警
+    expect(noHike?.spreadBp).toBeCloseTo(12.5);
+    expect(smartMoneyView(data, true)?.level).toBe('alarm');
   });
 
   it('实时价接到序列后面：同一天替换，更早的不要', () => {

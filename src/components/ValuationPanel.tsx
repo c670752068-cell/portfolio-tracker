@@ -16,6 +16,7 @@ import type { DepthQuote } from '../depthQuotePrice';
 import type { OneTapRefreshState } from '../oneTapRefresh';
 import { DecisionWorkspace } from './DecisionWorkspace';
 import type { EntryPositionCap } from '../channelEntryGate';
+import type { SmartMoneyBlock } from '../fedWatch';
 import type { ValuationSettings } from './ValuationCard';
 
 const NDX_DANJUAN_URL = 'https://danjuanfunds.com/dj-valuation-table-detail/NDX';
@@ -40,6 +41,8 @@ interface ValuationPanelProps {
   tqqqLimitNote?: string | null;
   /** 总仓位和上限：到上限后个股不再提示加仓 */
   positionCap?: EntryPositionCap | null;
+  /** 聪明钱报警：押加息 ≥ 75bp 时个股不准买 */
+  fedBlock?: SmartMoneyBlock | null;
 }
 
 export function ValuationPanel({
@@ -54,6 +57,7 @@ export function ValuationPanel({
   positionBadge,
   tqqqLimitNote = null,
   positionCap = null,
+  fedBlock = null,
 }: ValuationPanelProps) {
   if (!snapshot) return <PreparingState />;
   const valuation = snapshot.valuation_tab;
@@ -72,6 +76,7 @@ export function ValuationPanel({
         cooldownSeconds={refreshCooldownSeconds}
         tqqqLimitNote={tqqqLimitNote}
         positionCap={positionCap}
+        fedBlock={fedBlock}
       />
     </div>
   );

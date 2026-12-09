@@ -16,6 +16,7 @@ import { useDecisionTechnicals } from '../useDecisionTechnicals';
 import { PePositionView, SmaPositionView } from './DecisionIndicatorViews';
 import { decisionAction } from '../decisionAction';
 import { applyChannelEntryGate, isFundSymbol, type EntryPositionCap } from '../channelEntryGate';
+import type { SmartMoneyBlock } from '../fedWatch';
 import { applyTqqqGate, useTqqqGate } from '../tqqqGate';
 import { DecisionAnswerPanel } from './DecisionAnswerPanel';
 import { drawdownDisplay } from '../drawdownDisplay';
@@ -34,6 +35,8 @@ interface Props {
   tqqqLimitNote?: string | null;
   /** 总仓位和上限：到上限后个股不再提示加仓 */
   positionCap?: EntryPositionCap | null;
+  /** 聪明钱报警：押加息 ≥ 75bp 时个股不准买 */
+  fedBlock?: SmartMoneyBlock | null;
 }
 const EMPTY_HOLDINGS: readonly Holding[] = [];
 const FAVORITES = [ ['指数 / ETF', ['QQQ', 'DIA', 'VOO', 'TQQQ', 'XLK', 'MAGS']], ['个股', ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOG', 'META', 'TSLA', 'AVGO']] ] as const;
@@ -43,7 +46,7 @@ const DECISION_FILTERS = [
 ] as const;
 type DecisionFilter = typeof DECISION_FILTERS[number]['value'];
 
-export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading, error, onRefresh, refreshState, cooldownSeconds = 0, initialSymbol, tqqqLimitNote = null, positionCap = null }: Props) {
+export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading, error, onRefresh, refreshState, cooldownSeconds = 0, initialSymbol, tqqqLimitNote = null, positionCap = null, fedBlock = null }: Props) {
   const symbols = useMemo(() => [...new Set([...technicalPresetSymbols(snapshot, holdings), ...FAVORITES.flatMap(([, items]) => [...items])])], [snapshot, holdings]);
   const held = useMemo(() => heldTechnicalSymbols(holdings), [holdings]);
   const [selected, setSelected] = useState(initialSymbol && symbols.includes(initialSymbol) ? initialSymbol : symbols.includes('NVDA') ? 'NVDA' : symbols[0] ?? 'NDX');
@@ -162,7 +165,7 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
   // 个股另加一把锁：收盘击穿通道下沿才允许买，首笔 5%（用户 2026-12-07，见 channelEntryGate.ts）
   const actionFor = (symbol: string, sma: typeof selectedSma | undefined) => applyChannelEntryGate(
     applyTqqqGate(decisionAction(snapshot, symbol, held.has(symbol), sma, now), symbol, tqqqGate, tqqqLimitNote),
-    { symbol, held: held.has(symbol), fund: isFundSymbol(symbol, holdings), alert: review.symbols[symbol], vix: tqqqGate?.vix?.close ?? null, position: positionCap },
+    { symbol, held: held.has(symbol), fund: isFundSymbol(symbol, holdings), alert: review.symbols[symbol], vix: tqqqGate?.vix?.close ?? null, position: positionCap, fedBlock },
   );
   const actions = Object.fromEntries(symbols.map(symbol => [symbol, actionFor(symbol, indicators[symbol]?.sma)]));
   const selectedAction = actions[selected] ?? actionFor(selected, selectedSma);
