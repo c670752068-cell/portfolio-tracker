@@ -157,8 +157,8 @@ export function tqqqChannelCap({ qqq, spy, spyDrawdownPct, vix }: {
   const R = TQQQ_CHANNEL_RULES;
   const note = qqqChannelNote(qqq);
   const off = (text: string, short: string): TqqqChannelCap => ({ capPct: 0, step: 0, optionsOk: false, text, short, qqq: note });
-  if (!note) return off('QQQ 通道读不到 → 先不开 TQQQ', 'QQQ 通道读不到');
-  if (note.z > R.breakZ) return off(`QQQ 还没收盘击穿下沿 $${note.band.toFixed(2)}（还差 ${note.gapPct.toFixed(1)}%）→ TQQQ 不开`, '等 QQQ 击穿下沿');
+  if (!note) return off('QQQ 通道读不到，先不开', 'QQQ 通道读不到');
+  if (note.z > R.breakZ) return off(`QQQ 还没收盘击穿下沿 $${note.band.toFixed(2)}（还差 ${note.gapPct.toFixed(1)}%）`, '等 QQQ 击穿下沿');
   const spyZ = reviewedZ(spy ?? undefined);
   const spyBroken = spyZ !== null && spyZ <= R.breakZ;
   const fall = typeof spyDrawdownPct === 'number' && Number.isFinite(spyDrawdownPct) ? Math.abs(spyDrawdownPct) : null;
@@ -166,7 +166,7 @@ export function tqqqChannelCap({ qqq, spy, spyDrawdownPct, vix }: {
   const panic = typeof vix === 'number' && Number.isFinite(vix) && vix >= R.spyVix;
   if (!spyBroken && !(fell10 && panic)) {
     const fallText = fall === null ? '读不到' : `${fall.toFixed(1)}%`;
-    return off(`QQQ 已击穿，但标普还没确认（要 SPY 也击穿下沿，或跌 ≥${R.spyFallPct}% 且 VIX ≥${R.spyVix}；现在 SPY 跌 ${fallText}${spyZ !== null ? `、Z ${spyZ.toFixed(2)}` : ''}）→ TQQQ 不开`, '等标普确认');
+    return off(`QQQ 已击穿，但标普还没确认（要 SPY 也击穿下沿，或跌 ≥${R.spyFallPct}% 且 VIX ≥${R.spyVix}；现在 SPY 跌 ${fallText}${spyZ !== null ? `、Z ${spyZ.toFixed(2)}` : ''}）`, '等标普确认');
   }
   const secondBand = note.band * (1 - R.secondBelowPct / 100);
   if (note.close <= secondBand && (fell10 || spyBroken)) {
