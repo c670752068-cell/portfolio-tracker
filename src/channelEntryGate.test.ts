@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyChannelEntryGate, isFundSymbol, qqqChannelNote } from './channelEntryGate';
+import { applyChannelEntryGate, isFundSymbol, qqqChannelNote, stockLadderStep, tqqqChannelCap } from './channelEntryGate';
 import type { DecisionAction } from './decisionAction';
 import type { Holding, QuantChannelAlert } from './types';
 
@@ -22,11 +22,37 @@ describe('个股建仓锁：收盘击穿通道下沿才允许买', () => {
     const out = applyChannelEntryGate(buy, { symbol: 'FAKE', held: false, fund: false, alert: alert(-1.6) });
     expect(out.kind).toBe('buy');
     expect(out.label).toBe('已击穿下沿 · 可建仓 5%');
-    expect(out.next).toContain('首笔 5%');
+    expect(out.next).toContain('首笔只买正股 5%，不加杠杆；');
   });
-  it('已经持有也一样：没击穿不加仓，击穿了按原计划加', () => {
+  it('已经持有也一样：没击穿不加仓', () => {
     expect(applyChannelEntryGate(buy, { symbol: 'FAKE', held: true, fund: false, alert: alert(-1.0) }).label).toBe('没击穿下沿 · 不加仓');
-    expect(applyChannelEntryGate(buy, { symbol: 'FAKE', held: true, fund: false, alert: alert(-1.5) }).next).toBe('按原计划');
+  });
+  it('没建仓时，跌得再深也先从正股 5% 开始', () => {
+    const out = applyChannelEntryGate(buy, { symbol: 'FAKE', held: false, fund: false, alert: alert(-3, 100, 75), vix: 40 });
+    expect(out.label).toBe('已击穿下沿 · 可建仓 5%');
+    expect(out.next).toContain('比下沿低 25%');
+  });
+});
+
+describe('个股加仓分档：比下沿低 0 / 10 / 20 / 30%，第 3 档起要 VIX ≥ 30', () => {
+  const held = (close: number, vix: number | null) => applyChannelEntryGate(buy, { symbol: 'FAKE', held: true, fund: false, alert: alert(-2, 100, close), vix });
+  it('分档', () => {
+    expect(stockLadderStep(99, 100, 20)).toEqual({ tier: 1, belowPct: expect.closeTo(1), leverBlocked: false });
+    expect(stockLadderStep(90, 100, 20).tier).toBe(2);
+    expect(stockLadderStep(80, 100, 30).tier).toBe(3);
+    expect(stockLadderStep(70, 100, 35).tier).toBe(4);
+    // 价格够深但 VIX 不到 30：按第 2 档，不开杠杆
+    expect(stockLadderStep(70, 100, 25)).toMatchObject({ tier: 2, leverBlocked: true });
+    expect(stockLadderStep(70, 100, null)).toMatchObject({ tier: 2, leverBlocked: true });
+  });
+  it('每档写清能加什么', () => {
+    expect(held(95, 20).label).toBe('已击穿下沿 · 第 1 档：正股 5%');
+    expect(held(95, 20).next).toContain('$90.00');
+    expect(held(88, 20).label).toBe('比下沿低 12% · 第 2 档：再加正股 5%');
+    expect(held(78, 25).label).toBe('比下沿低 22% · 第 2 档：再加正股 5%');
+    expect(held(78, 25).next).toContain('VIX 25.0 不到 30，杠杆不开');
+    expect(held(78, 32).label).toBe('比下沿低 22% · 第 3 档：可加 2 倍杠杆 5%');
+    expect(held(65, 40).label).toBe('比下沿低 35% · 第 4 档：可加期权，最多 2%');
   });
   it('读不到通道按不能买处理', () => {
     expect(applyChannelEntryGate(buy, { symbol: 'FAKE', held: false, fund: false, alert: alert(null) }).kind).toBe('wait');
@@ -62,5 +88,33 @@ describe('QQQ 下沿参考线', () => {
     expect(note?.gapPct).toBeCloseTo(9);
     expect(qqqChannelNote(alert(-1.7, 600, 590))?.gapPct).toBeLessThan(0);
     expect(qqqChannelNote(null)).toBeNull();
+  });
+});
+
+describe('TQQQ 的 QQQ 通道上限：QQQ 击穿 + 标普确认 → 10%；再低 5% 且 SPY 跌 10% 或击穿 → 20%', () => {
+  const qqq = (close: number) => alert(-1.8, 600, close);
+  it('QQQ 没击穿：不开', () => {
+    const out = tqqqChannelCap({ qqq: alert(-1.4, 600, 610), spy: alert(-2), spyDrawdownPct: -12, vix: 35 });
+    expect(out).toMatchObject({ capPct: 0, step: 0, short: '等 QQQ 击穿下沿' });
+  });
+  it('QQQ 击穿，但标普只跌 5%、也没击穿：不开', () => {
+    const out = tqqqChannelCap({ qqq: qqq(595), spy: alert(-1.0), spyDrawdownPct: -5, vix: 25 });
+    expect(out).toMatchObject({ capPct: 0, short: '等标普确认' });
+  });
+  it('SPY 跌 10% 但 VIX 不到 30、也没击穿：第一笔也不开', () => {
+    expect(tqqqChannelCap({ qqq: qqq(595), spy: alert(-1.2), spyDrawdownPct: -10.5, vix: 26 }).capPct).toBe(0);
+  });
+  it('标普确认（SPY 击穿 或 跌 10% 且 VIX ≥30）：最多 10%，期权不开', () => {
+    expect(tqqqChannelCap({ qqq: qqq(595), spy: alert(-1.6), spyDrawdownPct: -7, vix: 22 })).toMatchObject({ capPct: 10, step: 1, optionsOk: false });
+    expect(tqqqChannelCap({ qqq: qqq(595), spy: alert(-1.2), spyDrawdownPct: -11, vix: 31 }).capPct).toBe(10);
+  });
+  it('QQQ 比下沿再低 5%（$570）且 SPY 跌 10%：最多 20%，可以加期权', () => {
+    expect(tqqqChannelCap({ qqq: qqq(570), spy: alert(-1.2), spyDrawdownPct: -11, vix: 31 })).toMatchObject({ capPct: 20, step: 2, optionsOk: true });
+  });
+  it('QQQ 再低 5%，但 SPY 只跌 7%、没击穿：到不了 20%（第一笔也要标普确认）', () => {
+    expect(tqqqChannelCap({ qqq: qqq(570), spy: alert(-1.2), spyDrawdownPct: -7, vix: 40 }).capPct).toBe(0);
+  });
+  it('读不到 QQQ 通道：不开', () => {
+    expect(tqqqChannelCap({ qqq: null, spy: null, spyDrawdownPct: null, vix: null }).capPct).toBe(0);
   });
 });

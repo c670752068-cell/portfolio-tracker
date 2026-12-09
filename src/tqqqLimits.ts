@@ -1,14 +1,15 @@
-// TQQQ 真正还能买多少 = 三个上限里最小的那个（2026-11-21 用户确认：总仓位、Beta 优先于分档）：
+// TQQQ 真正还能买多少 = 几个上限里最小的那个（2026-12-08 加了第 4 个：QQQ 通道，见 channelEntryGate.ts）（2026-11-21 用户确认：总仓位、Beta 优先于分档）：
 //   1. 分档上限：这一档 TQQQ 最多占总资产多少（tqqqGate）
 //   2. 总仓位上限：仓位（现金和 SGOV 这类算空仓）不能超过当前上限（positionGuard，30/40/50%）
 //   3. Beta 上限：组合 Beta 不能超过用户定的极限（portfolioBeta）；买 $X 的 TQQQ，Beta 增加 X / 总资产 × TQQQ 的 Beta
 // 另外，用户切到「熊市」视角时，TQQQ 一律不开（只加 QQQM）。
+import type { TqqqChannelCap } from './channelEntryGate';
 import type { PortfolioBeta } from './portfolioBeta';
 import type { PositionGuard } from './positionGuard';
 import { FALLBACK_TQQQ_STEPS, tqqqRoom, tqqqStepsFor, type TqqqGate } from './tqqqGate';
 import type { PortfolioMetrics } from './types';
 
-export type TqqqLimitKind = 'ladder' | 'total' | 'beta' | 'bear';
+export type TqqqLimitKind = 'ladder' | 'total' | 'beta' | 'bear' | 'channel';
 
 export interface TqqqLimitLine {
   kind: TqqqLimitKind;
@@ -26,15 +27,19 @@ export interface TqqqLimits {
   lines: TqqqLimitLine[];
   /** 总仓位或 Beta 还没算出来：先按不能买处理（宁可错过，不可乱买），room 为 0 */
   pending: boolean;
+  /** QQQ 通道那把锁（2026-12-08）；没传就是 undefined */
+  channel?: TqqqChannelCap;
 }
 
-export function tqqqLimits({ gate, metrics, guard, beta, tqqqBeta, bearMode = false }: {
+export function tqqqLimits({ gate, metrics, guard, beta, tqqqBeta, bearMode = false, channel }: {
   gate: TqqqGate | null;
   metrics: PortfolioMetrics | null;
   guard: PositionGuard | null;
   beta: PortfolioBeta | null;
   tqqqBeta: number | null;
   bearMode?: boolean;
+  /** QQQ 通道上限（QQQ 击穿 + 标普确认 → 10%，再低 5% → 20%） */
+  channel?: TqqqChannelCap;
 }): TqqqLimits | null {
   const ladder = tqqqRoom(gate, metrics);
   if (!ladder || !metrics) return null;
@@ -80,10 +85,17 @@ export function tqqqLimits({ gate, metrics, guard, beta, tqqqBeta, bearMode = fa
     });
   }
 
+  if (channel) {
+    lines.push({
+      kind: 'channel', label: 'QQQ 通道', room: Math.max(0, (channel.capPct / 100) * nav - ladder.heldValue),
+      text: channel.text,
+    });
+  }
+
   let room = Infinity;
   let binding: TqqqLimitKind | null = null;
-  // 并列为 0 时，先报更根本的原因：熊市视角 > 分档没开 > 总仓位 > Beta
-  const order: TqqqLimitKind[] = ['bear', 'ladder', 'total', 'beta'];
+  // 并列为 0 时，先报更根本的原因：熊市视角 > QQQ 通道 > 分档没开 > 总仓位 > Beta
+  const order: TqqqLimitKind[] = ['bear', 'channel', 'ladder', 'total', 'beta'];
   for (const kind of order) {
     const line = lines.find((item) => item.kind === kind);
     if (!line || line.room === null) continue;
@@ -91,15 +103,15 @@ export function tqqqLimits({ gate, metrics, guard, beta, tqqqBeta, bearMode = fa
   }
   // 分档开着、但总仓位或 Beta 还没算出来（页面刚打开、数据在路上）：先不给额度
   const pending = ladder.roomValue > 0 && lines.some((line) => (line.kind === 'total' || line.kind === 'beta') && line.room === null);
-  if (pending) return { room: 0, binding: null, lines, pending };
-  return { room: Number.isFinite(room) ? room : 0, binding, lines, pending };
+  if (pending) return { room: 0, binding: null, lines, pending, channel };
+  return { room: Number.isFinite(room) ? room : 0, binding, lines, pending, channel };
 }
 
 /** 决策页、提醒里用的一句话：为什么现在不能买 / 还能买多少。 */
 export function tqqqLimitNote(limits: TqqqLimits | null, money: (value: number) => string): string | null {
   if (!limits) return null;
   if (limits.pending) return '现在不能买 TQQQ：总仓位或 Beta 还没核对完，先别买';
-  if (limits.room > 0) return `三个上限里最小的允许再买 ${money(limits.room)}`;
+  if (limits.room > 0) return `几个上限里最小的允许再买 ${money(limits.room)}`;
   const line = limits.lines.find((item) => item.kind === limits.binding);
   return line ? `现在不能买 TQQQ：${line.label}卡住了（${line.text}）` : null;
 }

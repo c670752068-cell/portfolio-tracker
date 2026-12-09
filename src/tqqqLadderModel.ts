@@ -237,6 +237,7 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   else if (blocked) tqqqDetail = blocked;
   else if (limits?.pending) tqqqDetail = '总仓位、Beta 核对中';
   else if (!gateIsOpen(gate)) tqqqDetail = '分档未开放';
+  else if (limits?.binding === 'channel' && limits.channel && limits.channel.capPct <= 0) tqqqDetail = limits.channel.short;
   else if ((stepNow?.tqqq ?? 0) <= 0) tqqqDetail = '这一步不开';
   else tqqqDetail = bindingLabel ? `${bindingLabel}额度用尽` : '分档额度用尽';
   // 总仓位或 Beta 还没算出来（页面刚打开）：先按不能买处理，不能显示「有余」
@@ -250,13 +251,16 @@ export function buildLadderModel({ gate, metrics, guard, beta, limits, tqqqBeta,
   else if (checking || tier === null) qqqmDetail = '总仓位、Beta 核对中';
   else if (stepQqqmPct <= 0) qqqmDetail = '只做定投';
   else qqqmDetail = qqqmAllowed ? '最多' : `已到这一步 ${stepQqqmPct}%`;
-  const optionsAllowed = !blocked && !checking && stepOptionPct > 0 && !(optionLine?.overLimit ?? false) && optionRoom > 0;
+  // QQQ 期权：还要 QQQ 比下沿低 5%（二次击穿）、标普确认（2026-12-08 用户定）
+  const channelOptionsOk = limits?.channel ? limits.channel.optionsOk : true;
+  const optionsAllowed = !blocked && !checking && stepOptionPct > 0 && channelOptionsOk && !(optionLine?.overLimit ?? false) && optionRoom > 0;
   let optionDetail: string;
   if (optionLine?.overLimit) optionDetail = '期权预算已超';
   else if (optionsAllowed) optionDetail = '最多';
   else if (blocked) optionDetail = blocked;
   else if (checking) optionDetail = '总仓位、Beta 核对中';
   else if (stepOptionPct <= 0) optionDetail = '这一步不买';
+  else if (!channelOptionsOk) optionDetail = '等 QQQ 二次击穿';
   else optionDetail = '这一步额度用尽';
   const decisions: Decision[] = [
     { key: 'TQQQ', allowed: tqqqAllowed, detail: tqqqDetail, amount: tqqqAllowed ? limits!.room : null },

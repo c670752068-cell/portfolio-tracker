@@ -1,15 +1,19 @@
 // 第 0 档 = 卖出档（2026-11-23 用户要求）：这一档本来就不买，只看手里拿着的哪些该卖、卖多少。
-// 规则（用户定）：通道 Z ≥ +1.5 卖完；Z ≥ +1 先卖一半；+0.75 ≤ Z < +1 快到了，先盯着。
+// 规则（2026-12-08 用户改）：通道 Z ≥ +1.5 平时只卖一半，另一半留着不卖；
+// 只有债券同时在报警（美联储页「在作对」或「见顶风险」，像 2026-10-02 那样）才卖完。+1 ≤ Z < +1.5 快到了，先盯着。
+// 回测（scratchpad ladder_bt2.py，击穿下沿买入）：今天 8 个龙头年化中位——冲上沿卖完、等下次击穿再买 +6%（只有 27% 的时间拿着），
+// 冲上沿卖一半、留一半 +14%，买了不卖 +24%；2000 年代 12 个龙头分别 +0.3% / +2.9% / +4.8%。
 // QQQM 是定投底仓，不在卖出名单里。只提醒，不下单。
 import { useEffect, useState } from 'react';
 import { fetchChannelReview } from './maSlopeQuery';
 import { pollWhileVisible } from './pollWhileVisible';
 import { getServerChannelAlertsUrl } from './runtimeConfig';
+import type { FedView } from './fedWatch';
 import type { PortfolioMetrics, QuantChannelAlert } from './types';
 
-export const SELL_ALL_Z = 1.5;
-export const SELL_HALF_Z = 1;
-export const SELL_WATCH_Z = 0.75;
+/** 冲上沿：平时卖一半，债券报警时卖完 */
+export const SELL_Z = 1.5;
+export const SELL_WATCH_Z = 1;
 /** 定投底仓：不进卖出名单 */
 const CORE_HOLDINGS = new Set(['QQQM']);
 
@@ -32,9 +36,24 @@ export interface SellWatchItem {
 
 export type SentimentLevel = 'hot' | 'warm' | 'normal' | 'fear' | 'unknown';
 
+/** 债券在报警：美联储页「现在买是在跟美联储作对」或「见顶风险」亮着 */
+export interface FedSellAlarm {
+  on: boolean;
+  text: string;
+}
+
+export function fedSellAlarm(view: Pick<FedView, 'buy' | 'expectation'> | null | undefined): FedSellAlarm | null {
+  if (!view) return null;
+  if (view.buy?.answer === 'fight') return { on: true, text: '债券在报警：市场还押着加息、标普还没跌过一轮（跟美联储作对）' };
+  if (view.expectation?.topRisk) return { on: true, text: '债券在报警：纳指在高位、市场还押着加息（见顶风险）' };
+  return { on: false, text: '债券没报警' };
+}
+
 export interface SellWatch {
   asOf: string | null;
-  /** 拿着的、Z ≥ +0.75 的，按 Z 从高到低 */
+  /** 债券报警没有；null = 美联储数据还没到（按没报警处理，只卖一半） */
+  fedAlarm: FedSellAlarm | null;
+  /** 拿着的、Z ≥ +1 的，按 Z 从高到低 */
   items: SellWatchItem[];
   /** 要卖的（卖完 + 卖一半）几只、合计多少钱 */
   sellCount: number;
@@ -59,9 +78,8 @@ export function sentimentOf(cnn: number | null, vix: number | null): { level: Se
   return { level: 'normal', label: '正常' };
 }
 
-export function sellActionFor(z: number): SellAction | null {
-  if (z >= SELL_ALL_Z) return 'all';
-  if (z >= SELL_HALF_Z) return 'half';
+export function sellActionFor(z: number, fedAlarm = false): SellAction | null {
+  if (z >= SELL_Z) return fedAlarm ? 'all' : 'half';
   if (z >= SELL_WATCH_Z) return 'watch';
   return null;
 }
@@ -74,7 +92,7 @@ export function halfShares(shares: number): number {
 
 const normalize = (symbol: string) => symbol.trim().toUpperCase().replace(/^US\./, '');
 
-export function buildSellWatch({ alerts, metrics, held, nameOf = (s) => s, cnn, vix }: {
+export function buildSellWatch({ alerts, metrics, held, nameOf = (s) => s, cnn, vix, fedAlarm = null }: {
   alerts: Readonly<Record<string, QuantChannelAlert | undefined>> | null;
   metrics: PortfolioMetrics | null;
   /** 持有的正股代码（大写，不含期权、现金类） */
@@ -82,6 +100,7 @@ export function buildSellWatch({ alerts, metrics, held, nameOf = (s) => s, cnn, 
   nameOf?: (symbol: string) => string;
   cnn: number | null;
   vix: number | null;
+  fedAlarm?: FedSellAlarm | null;
 }): SellWatch | null {
   if (!alerts) return null;
   const nav = metrics?.totalValue ?? 0;
@@ -99,7 +118,7 @@ export function buildSellWatch({ alerts, metrics, held, nameOf = (s) => s, cnn, 
     const symbol = normalize(raw);
     if (!held.has(symbol) || CORE_HOLDINGS.has(symbol)) continue;
     const z = alert?.available && Number.isFinite(alert.z_score) ? alert.z_score! : null;
-    const action = z === null ? null : sellActionFor(z);
+    const action = z === null ? null : sellActionFor(z, fedAlarm?.on === true);
     if (z === null || action === null) continue;
     if (alert?.as_of && (asOf === null || alert.as_of > asOf)) asOf = alert.as_of;
     const pos = position(symbol);
@@ -111,6 +130,7 @@ export function buildSellWatch({ alerts, metrics, held, nameOf = (s) => s, cnn, 
   const selling = items.filter((i) => i.action !== 'watch');
   return {
     asOf,
+    fedAlarm,
     items,
     sellCount: selling.length,
     sellValue: selling.reduce((sum, i) => sum + i.sellValue, 0),

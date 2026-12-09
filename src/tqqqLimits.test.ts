@@ -23,7 +23,7 @@ describe('TQQQ 还能买多少 = 三个上限里最小的', () => {
     expect(limits.lines.find((l) => l.kind === 'beta')!.room).toBeCloseTo(2_000);
     expect(limits.room).toBeCloseTo(2_000);
     expect(limits.binding).toBe('beta');
-    expect(tqqqLimitNote(limits, money)).toBe('三个上限里最小的允许再买 $2,000');
+    expect(tqqqLimitNote(limits, money)).toBe('几个上限里最小的允许再买 $2,000');
   });
 
   it('2026-11-21 的样子：分档开着，但总仓位 61.9% > 50% → 一分都不能买，先报总仓位', () => {
@@ -94,5 +94,20 @@ describe('页面刚打开、总仓位或 Beta 还没算出来', () => {
 
   it('分档本来就不开时不算「核对中」', () => {
     expect(tqqqLimits({ gate: CLOSED, metrics, guard: guard(40, null), beta: null, tqqqBeta: null })!.pending).toBe(false);
+  });
+});
+
+describe('QQQ 通道那把锁（2026-12-08）：和分档、总仓位、Beta 一起取最小', () => {
+  const channel = (capPct: number) => ({ capPct, step: (capPct >= 20 ? 2 : capPct > 0 ? 1 : 0) as 0 | 1 | 2, optionsOk: capPct >= 20, text: `TQQQ 最多 ${capPct}%`, short: capPct ? `最多 ${capPct}%` : '等 QQQ 击穿下沿', qqq: null });
+  it('QQQ 没击穿：通道给 0，先报通道', () => {
+    const limits = tqqqLimits({ gate: OPEN, metrics, guard: guard(30), beta: beta(1), tqqqBeta: 3.8, channel: channel(0) })!;
+    expect(limits.room).toBe(0);
+    expect(limits.binding).toBe('channel');
+    expect(tqqqLimitNote(limits, money)).toContain('QQQ 通道卡住了');
+  });
+  it('第一笔 10%：已经拿着 5% → 通道还剩 $5,000', () => {
+    const limits = tqqqLimits({ gate: OPEN, metrics, guard: guard(30), beta: beta(0.5), tqqqBeta: 3.8, channel: channel(10) })!;
+    expect(limits.lines.find((l) => l.kind === 'channel')!.room).toBeCloseTo(5_000);
+    expect(limits.room).toBeLessThanOrEqual(5_000);
   });
 });

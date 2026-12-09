@@ -160,7 +160,7 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
   // 个股另加一把锁：收盘击穿通道下沿才允许买，首笔 5%（用户 2026-12-07，见 channelEntryGate.ts）
   const actionFor = (symbol: string, sma: typeof selectedSma | undefined) => applyChannelEntryGate(
     applyTqqqGate(decisionAction(snapshot, symbol, held.has(symbol), sma, now), symbol, tqqqGate, tqqqLimitNote),
-    { symbol, held: held.has(symbol), fund: isFundSymbol(symbol, holdings), alert: review.symbols[symbol] },
+    { symbol, held: held.has(symbol), fund: isFundSymbol(symbol, holdings), alert: review.symbols[symbol], vix: tqqqGate?.vix?.close ?? null },
   );
   const actions = Object.fromEntries(symbols.map(symbol => [symbol, actionFor(symbol, indicators[symbol]?.sma)]));
   const selectedAction = actions[selected] ?? actionFor(selected, selectedSma);

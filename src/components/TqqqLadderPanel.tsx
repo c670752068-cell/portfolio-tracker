@@ -1,6 +1,6 @@
 // TQQQ 分档与仓位（2026-11-22 按 ChatGPT 设计稿重做，取代原来的 TqqqGateBanner）。
 // 四块：买入状态 → 当前总仓位 → 市场位置（SPY / VIX 刻度尺 + 五档）→ 情景亏损。字少、数字大、规则收进 ⓘ。
-import type { qqqChannelNote } from '../channelEntryGate';
+import type { TqqqChannelCap } from '../channelEntryGate';
 import type { PositionBreakdown } from '../positionBreakdown';
 import { BreakdownBar, BreakdownList } from './PositionBreakdownView';
 import { useState, type ReactNode } from 'react';
@@ -84,8 +84,8 @@ function Ruler({ ticks, segments, marker, label }: { ticks: RulerTick[]; segment
 
 export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull', onRegimeChange, breakdown = null, fedNote = null, qqqChannel = null }: {
   model: LadderModel;
-  /** QQQ 离通道下沿多远：只做参考线，不当买点（见 channelEntryGate.ts 的回测） */
-  qqqChannel?: ReturnType<typeof qqqChannelNote>;
+  /** QQQ 通道那把锁：QQQ 击穿 + 标普确认 → TQQQ 10%，再低 5% → 20%（见 channelEntryGate.ts） */
+  qqqChannel?: TqqqChannelCap | null;
   /** 美联储利率逆风灯对这一档说的话（见 fedWatch.ts）；不逆风就是 null */
   fedNote?: FedLadderNote | null;
   /** 当前总仓位拆开看（期权 → 3 倍 → 2 倍 → 正股 → 现金） */
@@ -315,14 +315,13 @@ export function TqqqLadderPanel({ model, displayCurrency, rates, regime = 'bull'
           {qqqChannel && (
             <p
               className="mt-1.5 text-[11px] tabular-nums text-ink-secondary md:text-xs"
-              data-qqq-channel={qqqChannel.gapPct <= 0 ? 'below' : 'above'}
-              title="通道 = 200 日均线 ± 1.5 倍标准差。回测 2000–2026：QQQ 一碰下沿就买 TQQQ，一半的日子之后又跌 50% 以上；SPY 跌 ≥10% 且 VIX ≥30 只有 1/5。所以下沿只做参考。"
+              data-qqq-channel={qqqChannel.step}
+              title="通道 = 200 日均线 ± 1.5 倍标准差。回测 2000–2026 共 18 轮 QQQ 击穿：只看 QQQ 击穿就买 TQQQ，33% 一年后是亏的；加上标普也确认，降到 20%–25%。所以要两个都满足，再和 SPY + VIX 分档取小的。"
             >
-              📉 QQQ 通道下沿 <b className="text-ink-primary">${qqqChannel.band.toFixed(2)}</b>
-              {qqqChannel.gapPct <= 0
-                ? <> · <b className="text-loss">已击穿</b>（Z {qqqChannel.z.toFixed(2)}）</>
-                : <> · 收盘 ${qqqChannel.close.toFixed(2)}，还差 <b className="text-ink-primary">{qqqChannel.gapPct.toFixed(1)}%</b>（Z {qqqChannel.z.toFixed(2)}）</>}
-              <span className="text-ink-muted"> · 只做参考，TQQQ 买点仍按分档</span>
+              📉 QQQ 通道
+              {qqqChannel.qqq && <> 下沿 <b className="text-ink-primary">${qqqChannel.qqq.band.toFixed(2)}</b> · 收盘 ${qqqChannel.qqq.close.toFixed(2)}（Z {qqqChannel.qqq.z.toFixed(2)}）</>}
+              {' · '}<b className={qqqChannel.capPct > 0 ? 'text-loss' : 'text-ink-primary'} data-qqq-channel-cap>TQQQ {qqqChannel.capPct > 0 ? `最多 ${qqqChannel.capPct}%` : '不开'}</b>
+              <span className="block text-ink-muted">{qqqChannel.text}</span>
             </p>
           )}
 
@@ -535,7 +534,7 @@ const fmtShares = (n: number) => (Number.isInteger(n) ? n.toLocaleString('en-US'
 
 /**
  * 第 0 档 · 卖出档：这一档本来就不买，只写手里拿着的哪些该卖、卖多少（2026-11-23 用户要求）。
- * Z ≥ +1.5 卖完，Z ≥ +1 卖一半，+0.75 起算「快到了」。SPY、VIX、TQQQ 仓位都不写。
+ * Z ≥ +1.5 平时卖一半（另一半留着），债券报警时卖完；+1 起算「快到了」。SPY、VIX、TQQQ 仓位都不写。
  */
 function SellZoneBox({ watch, current, money }: { watch: SellWatch | null; current: boolean; money: (value: number) => string }) {
   const color = TIER_COLORS[0];
@@ -546,7 +545,8 @@ function SellZoneBox({ watch, current, money }: { watch: SellWatch | null; curre
   let verdict: { tone: string; text: string; cls: string } | null = null;
   if (watch && !current) verdict = { tone: 'wait', text: '还没到卖出档 · 先不卖', cls: 'bg-neutral/25 text-ink-primary' };
   else if (watch && selling.length > 0) verdict = { tone: 'sell', text: `要卖 ${selling.length} 只 · 合计约 ${money(watch.sellValue)}`, cls: 'bg-red-600 text-white' };
-  else if (watch) verdict = { tone: 'calm', text: '拿着的都没到 Z +1 · 不用卖', cls: 'bg-teal-600 text-white' };
+  else if (watch) verdict = { tone: 'calm', text: '拿着的都没到 Z +1.5 · 不用卖', cls: 'bg-teal-600 text-white' };
+  const alarm = watch?.fedAlarm ?? null;
   return (
     <div data-tier-detail={0} data-sell-zone className="mt-2 overflow-hidden rounded-xl border-2 bg-surface-raised" style={{ borderColor: color }}>
       <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-white" style={{ background: color }}>
@@ -554,8 +554,11 @@ function SellZoneBox({ watch, current, money }: { watch: SellWatch | null; curre
         <small className="text-[11px] font-bold text-white/90">{current ? '现在就在这一档' : '还没到'}</small>
       </div>
       <p className="border-b border-neutral/40 px-3 py-1.5 text-[11px] text-ink-muted" data-sell-rule>
-        Z ≥ 1.5 <b className="text-red-600">卖完</b> · Z ≥ 1 <b className="text-amber-600 dark:text-amber-400">卖一半</b>
+        Z ≥ 1.5 <b className="text-amber-600 dark:text-amber-400">卖一半</b>（另一半留着不卖）· 债券同时报警才 <b className="text-red-600">卖完</b>
         {mood && <> · 情绪 <b className={moodCls} data-sell-mood>{mood.label}</b>{mood.cnn !== null ? `（CNN ${mood.cnn.toFixed(0)}）` : ''}</>}
+      </p>
+      <p className={`border-b border-neutral/40 px-3 py-1 text-[11px] font-bold ${alarm?.on ? 'text-red-600 dark:text-red-400' : 'text-ink-muted'}`} data-sell-fed-alarm={alarm ? String(alarm.on) : 'pending'}>
+        {alarm ? (alarm.on ? `🚨 ${alarm.text} → 冲上沿的卖完` : '✅ 债券没报警 → 冲上沿的只卖一半') : '债券报警读取中 · 先按只卖一半'}
       </p>
       {!watch ? (
         <p className="px-3 py-3 text-xs text-ink-muted">通道数据读取中…</p>
@@ -580,7 +583,7 @@ function SellZoneBox({ watch, current, money }: { watch: SellWatch | null; curre
           )}
           {near.length > 0 && (
             <p className="px-3 py-2 text-[11px] text-ink-muted" data-sell-near>
-              快到 Z +1：{near.map((i) => `${i.symbol} +${i.z.toFixed(2)}`).join('、')}
+              快到 Z +1.5：{near.map((i) => `${i.symbol} +${i.z.toFixed(2)}`).join('、')}
             </p>
           )}
         </>

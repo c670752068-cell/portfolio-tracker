@@ -3,13 +3,13 @@ import { TqqqLadderPanel } from './components/TqqqLadderPanel';
 import { ShameRails } from './components/ShameRails';
 import { FedPage } from './components/FedPage';
 import { CrashMotto, CrashWatermark } from './components/CrashMotto';
-import { qqqChannelNote } from './channelEntryGate';
+import { tqqqChannelCap } from './channelEntryGate';
 import { fedLadderNote } from './fedWatch';
 import { useFedWatch } from './useFedWatch';
 import { QqqSpyGapOverview } from './components/QqqSpyGap';
 import { buildLadderModel } from './tqqqLadderModel';
 import { positionBreakdown } from './positionBreakdown';
-import { buildSellWatch, useChannelAlerts } from './sellWatch';
+import { buildSellWatch, fedSellAlarm, useChannelAlerts } from './sellWatch';
 import { heldTechnicalSymbols, technicalSymbolName } from './technicalSymbols';
 import { cnnScoreFrom } from './marketStatusBar';
 import { useTqqqGate } from './tqqqGate';
@@ -499,18 +499,24 @@ export default function App() {
     setRegimeChoice(next);
     saveRegimeChoice(next);
   }, []);
-  // TQQQ 还能买多少 = 分档、总仓位、Beta 三个上限里最小的（总仓位和 Beta 优先）
+  // TQQQ 还能买多少 = QQQ 通道、分档、总仓位、Beta 几个上限里最小的（总仓位和 Beta 优先）
+  // 第 0 档 = 卖出档：冲到通道上沿的股票 + 情绪（CNN、VIX）→ 要不要考虑减仓；TQQQ 也要看 QQQ / SPY 通道
+  const channelAlerts = useChannelAlerts();
+  const tqqqChannel = useMemo(() => tqqqChannelCap({
+    qqq: channelAlerts?.QQQ, spy: channelAlerts?.SPY, spyDrawdownPct: tqqqGate?.spy?.drawdownPct ?? null, vix: tqqqGate?.vix?.close ?? null,
+  }), [channelAlerts, tqqqGate]);
   const tqqqLimitState = useMemo(() => tqqqLimits({
     gate: tqqqGate, metrics, guard: capGuard, beta: portfolioBeta,
-    tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear',
-  }), [tqqqGate, metrics, capGuard, portfolioBeta, betaStats, regime]);
-  // 第 0 档 = 卖出档：冲到通道上沿的股票 + 情绪（CNN、VIX）→ 要不要考虑减仓
-  const channelAlerts = useChannelAlerts();
+    tqqqBeta: betaStats?.symbols?.TQQQ?.beta ?? null, bearMode: regime === 'bear', channel: tqqqChannel,
+  }), [tqqqGate, metrics, capGuard, portfolioBeta, betaStats, regime, tqqqChannel]);
+  // 美联储页的结论：卖出档用它判断「债券报警没有」（报警才卖完），分档也用它
+  const fedWatch = useFedWatch();
   const sellWatch = useMemo(() => buildSellWatch({
     alerts: channelAlerts, metrics, held: heldTechnicalSymbols(portfolio.holdings),
     nameOf: (symbol) => technicalSymbolName(symbol, portfolio.holdings, quantAnalysis?.growth_watchlist?.names),
     cnn: cnnScoreFrom(quantAnalysis).score, vix: tqqqGate?.vix?.close ?? null,
-  }), [channelAlerts, metrics, portfolio.holdings, quantAnalysis, tqqqGate]);
+    fedAlarm: fedSellAlarm(fedWatch.view),
+  }), [channelAlerts, metrics, portfolio.holdings, quantAnalysis, tqqqGate, fedWatch.view]);
   // 「TQQQ 分档与仓位」模块（按 ChatGPT 设计稿）：买入状态、总仓位、市场位置、情景亏损
   // 市场位置的 SPY、VIX 和日志同源（盘前 / 盘中 / 盘后 / 夜盘都是当时的价）；档位仍按收盘确认
   const liveIndex = useLiveIndexQuotes();
@@ -520,7 +526,6 @@ export default function App() {
   }), [tqqqGate, metrics, capGuard, portfolioBeta, tqqqLimitState, betaStats, regime, sellWatch, liveIndex]);
   const positionBreakdownView = useMemo(() => positionBreakdown(metrics), [metrics]);
   // 美联储利率逆风灯接到分档上：第 0/1 档强逆风提示减杠杆；恐慌档照阶梯买（规则见 fedWatch.ts）
-  const fedWatch = useFedWatch();
   const fedNote = useMemo(() => fedLadderNote(fedWatch.view?.buy, ladderModel.tier), [fedWatch.view, ladderModel.tier]);
   const tqqqLimitText = useMemo(
     () => tqqqLimitNote(tqqqLimitState, (value) => formatDisplayMoney(value, settings.displayCurrency, rates)),
@@ -738,7 +743,7 @@ export default function App() {
           {/* TQQQ 分档放在 VIX 卡片下面（用户 2026-11-21 要求，不置顶） */}
           <TqqqLadderPanel
             model={ladderModel} displayCurrency={settings.displayCurrency} rates={rates} breakdown={positionBreakdownView} fedNote={fedNote}
-            qqqChannel={qqqChannelNote(channelAlerts?.QQQ)}
+            qqqChannel={tqqqChannel}
             regime={regime} onRegimeChange={changeRegime}
           />
           {/* QQQ vs SPY 年涨幅差（用户 2026-11-23 要求）：超涨提醒减 QQQ / TQQQ / 科技股 */}

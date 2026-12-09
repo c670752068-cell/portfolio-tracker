@@ -152,10 +152,11 @@ describe('TQQQ 分档与仓位（ChatGPT 设计稿）', () => {
 describe('第 0 档 = 卖出档：只写拿着的哪些该卖、卖多少', () => {
   const watch = {
     asOf: '2026-11-23',
+    fedAlarm: { on: true, text: '债券在报警：市场还押着加息' },
     items: [
       { symbol: 'AAPL', name: '苹果', z: 1.62, action: 'all' as const, shares: 20, value: 3_000, sellShares: 20, sellValue: 3_000, weightPct: 3, pnlPct: 18 },
       { symbol: 'WMT', name: '沃尔玛', z: 1.12, action: 'half' as const, shares: 15, value: 1_500, sellShares: 7, sellValue: 700, weightPct: 1.5, pnlPct: -6 },
-      { symbol: 'MSFT', name: '微软', z: 0.86, action: 'watch' as const, shares: 4, value: 2_000, sellShares: 0, sellValue: 0, weightPct: 2, pnlPct: 11 },
+      { symbol: 'MSFT', name: '微软', z: 1.06, action: 'watch' as const, shares: 4, value: 2_000, sellShares: 0, sellValue: 0, weightPct: 2, pnlPct: 11 },
     ],
     sellCount: 2, sellValue: 3_700,
     sentiment: { cnn: 80, cnnLabel: '极度贪婪', vix: 13, level: 'hot' as const, label: '过热' },
@@ -173,7 +174,8 @@ describe('第 0 档 = 卖出档：只写拿着的哪些该卖、卖多少', () =
     expect(out).toContain('现在就在这一档');
     expect(out).toMatch(/data-sell-item="AAPL"[\s\S]*?data-sell-action="all"[^>]*>卖完<[\s\S]*?20 股 ≈ \$3,000\.00/);
     expect(out).toMatch(/data-sell-item="WMT"[\s\S]*?data-sell-action="half"[^>]*>卖一半<[\s\S]*?7 股 ≈ \$700\.00/);
-    expect(out).toContain('快到 Z +1：MSFT +0.86');
+    expect(out).toContain('快到 Z +1.5：MSFT +1.06');
+    expect(out).toMatch(/data-sell-fed-alarm="true"[^>]*>🚨 债券在报警：市场还押着加息 → 冲上沿的卖完</);
     expect(out).toMatch(/data-sell-verdict="sell"[^>]*>要卖 2 只 · 合计约 \$3,700\.00</);
   });
 
