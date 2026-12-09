@@ -899,6 +899,7 @@ export default function App() {
           <ValuationPanel
             positionBadge={capBadge}
             tqqqLimitNote={tqqqLimitText}
+            positionCap={capGuard}
             initialSymbol={decisionSymbol}
             snapshot={quantAnalysis}
             onDirtyChange={setValuationEditorDirty}

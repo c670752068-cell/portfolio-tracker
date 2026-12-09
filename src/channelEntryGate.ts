@@ -66,8 +66,32 @@ export function stockLadderStep(close: number, lower: number, vix: number | null
 
 const money = (value: number) => `$${value.toFixed(2)}`;
 
-/** 原来的规则说可以买时，个股还要收盘击穿下沿；没击穿 → 等；击穿了 → 按比下沿低多少分档 */
-export function applyChannelEntryGate(action: DecisionAction, options: { symbol: string; held: boolean; fund: boolean; alert?: QuantChannelAlert; vix?: number | null }): DecisionAction {
+/** 总仓位和上限（positionGuard.ts）；capPct 为 null = 上限读不到 */
+export interface EntryPositionCap { positionPct: number; capPct: number | null }
+
+type EntryOptions = { symbol: string; held: boolean; fund: boolean; alert?: QuantChannelAlert; vix?: number | null; position?: EntryPositionCap | null };
+
+/**
+ * 原来的规则说可以买时，个股还要收盘击穿下沿；没击穿 → 等；击穿了 → 按比下沿低多少分档。
+ * 最后再过总仓位上限（用户 2026-12-08）：总仓位已到或超过上限 → 不加，只说明档位到了哪里。
+ */
+export function applyChannelEntryGate(action: DecisionAction, options: EntryOptions): DecisionAction {
+  const gated = channelLadderAction(action, options);
+  if (options.fund || gated.kind !== 'buy') return gated;
+  const position = options.position;
+  const cap = position?.capPct;
+  if (!position || typeof cap !== 'number' || !Number.isFinite(position.positionPct) || position.positionPct + 1e-9 < cap) return gated;
+  const verb = options.held ? '加仓' : '建仓';
+  return {
+    kind: 'wait',
+    label: `总仓位超上限 · 不${verb}`,
+    reason: `通道档位到了（${gated.label}），但总仓位 ${position.positionPct.toFixed(1)}% 已到上限 ${cap.toFixed(0)}%`,
+    next: `先等总仓位降到 ${cap.toFixed(0)}% 以下，或恐慌窗口放宽上限，再按这一档买`,
+    detail: gated.detail,
+  };
+}
+
+function channelLadderAction(action: DecisionAction, options: EntryOptions): DecisionAction {
   if (options.fund || action.kind !== 'buy') return action;
   const z = reviewedZ(options.alert);
   const band = options.alert?.lower_band;

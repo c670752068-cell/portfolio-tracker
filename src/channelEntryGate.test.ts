@@ -65,6 +65,31 @@ describe('个股加仓分档：比下沿低 0 / 10 / 20 / 30%，第 3 档起要 
   });
 });
 
+describe('总仓位上限：到上限后个股不提示加仓', () => {
+  const opts = (positionPct: number, capPct: number | null) => ({ symbol: 'FAKE', held: true, fund: false, alert: alert(-2, 100, 78), vix: 25, position: { positionPct, capPct } });
+  it('超上限：档位到了也改成不加，并说明档位', () => {
+    const out = applyChannelEntryGate(buy, opts(60, 30));
+    expect(out.kind).toBe('wait');
+    expect(out.label).toBe('总仓位超上限 · 不加仓');
+    expect(out.reason).toContain('第 2 档');
+    expect(out.reason).toContain('总仓位 60.0% 已到上限 30%');
+    expect(out.next).toContain('降到 30% 以下');
+  });
+  it('正好等于上限也不加；没建仓的写不建仓', () => {
+    expect(applyChannelEntryGate(buy, opts(30, 30)).kind).toBe('wait');
+    expect(applyChannelEntryGate(buy, { ...opts(40, 30), held: false }).label).toBe('总仓位超上限 · 不建仓');
+  });
+  it('没到上限、上限读不到、没传仓位：照档位走', () => {
+    expect(applyChannelEntryGate(buy, opts(20, 30)).label).toBe('比下沿低 22% · 第 2 档：再加正股 5%');
+    expect(applyChannelEntryGate(buy, opts(60, null)).kind).toBe('buy');
+    expect(applyChannelEntryGate(buy, { ...opts(60, 30), position: null }).kind).toBe('buy');
+  });
+  it('没击穿的还是写没击穿；基金不走这把锁', () => {
+    expect(applyChannelEntryGate(buy, { ...opts(60, 30), alert: alert(-1) }).label).toBe('没击穿下沿 · 不加仓');
+    expect(applyChannelEntryGate(buy, { ...opts(60, 30), fund: true })).toBe(buy);
+  });
+});
+
 describe('哪些算基金', () => {
   it('常见指数 / ETF / 杠杆 ETF，或持仓里标成基金的', () => {
     expect(isFundSymbol('qqq')).toBe(true);
