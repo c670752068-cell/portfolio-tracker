@@ -489,6 +489,8 @@ export function createFedWatchRoute({ root, sendJson, fetchImpl = fetch, now = (
     }
     return true;
   }
+  /** 服务器定时任务（转鸽提醒）直接读同一份缓存；过期了会顺手在后台刷新 */
+  handleFedWatchRoute.load = load;
   /** 等后台刷新（含写缓存文件）结束；测试用 */
   handleFedWatchRoute.settled = () => (inflight ? inflight.then(() => {}, () => {}) : Promise.resolve());
   return handleFedWatchRoute;

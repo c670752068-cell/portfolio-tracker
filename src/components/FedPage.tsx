@@ -5,7 +5,7 @@ import {
 } from 'recharts';
 import {
   BUY_BACKTEST, BUY_RULES, EXPECTATION_BACKTEST, FED_BACKTEST, FED_RULES, HAWK_TURN_BACKTEST, RATE_LIGHT_META, SMART_MONEY_BACKTEST, beijingTime, buyHistory, buyOutcome, buyText,
-  fomcReleaseAt, meetingReaction, meetingsAround, smartMoneyLead, smartMoneyView, type SmartMoneyLevel,
+  PIVOT_HISTORY, fedPivot, fomcReleaseAt, meetingReaction, meetingsAround, smartMoneyLead, smartMoneyView, type PivotStage, type SmartMoneyLevel,
   type BuyAnswer, type BuyPoint, type ExpectationShift, type ExpectationView, type FedView, type FedWatchData, type RateLight,
 } from '../fedWatch';
 import { CatalystCard } from './CatalystCard';
@@ -211,6 +211,66 @@ const SMART_META: Record<SmartMoneyLevel, { label: string; icon: string; pill: s
   calm: { label: '平静', icon: '✅', pill: 'bg-gain text-white', border: 'rgb(var(--neutral))' },
 };
 
+const PIVOT_META: Record<PivotStage, { label: string; pill: string }> = {
+  off: { label: '不在加息周期', pill: 'bg-neutral/60 text-ink-primary' },
+  hiking: { label: '还没转鸽', pill: 'bg-neutral/60 text-ink-primary' },
+  near: { label: '快转鸽', pill: 'bg-trim text-white' },
+  pivot: { label: '转鸽确认', pill: 'bg-gain text-white' },
+};
+
+// 转鸽进度：2 年期要跌到哪里、还差多少（规则在 fedWatch.ts fedPivot）
+function PivotProgress({ data }: { data: FedWatchData }) {
+  const pivot = useMemo(() => fedPivot(data), [data]);
+  if (!pivot) return null;
+  const meta = PIVOT_META[pivot.stage];
+  const recessionPivot = pivot.stage === 'pivot' && pivot.recession === 'recession';
+  return (
+    <div className="mt-3 rounded-xl border border-neutral/40 p-3" data-fed-pivot={pivot.stage}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-bold text-ink-primary">🕊 转鸽进度</span>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${recessionPivot ? 'bg-loss text-white' : meta.pill}`}>{recessionPivot ? '衰退型转鸽' : meta.label}</span>
+        <span className="text-xs text-ink-muted">2 年期 {pivot.y2.toFixed(2)}%（{pivot.asOf}）</span>
+      </div>
+      <p className="mt-1.5 text-sm font-semibold text-ink-primary">{pivot.title}</p>
+      <p className="mt-1 text-xs text-ink-secondary">👉 {pivot.action}</p>
+      {pivot.stage !== 'off' && (
+        <ol className="mt-2 space-y-1">
+          {pivot.steps.map((step, i) => {
+            const gap = (pivot.y2 - step.y2Below) * 100;
+            return (
+              <li key={step.key} className="flex items-center gap-2 text-xs" data-pivot-step={step.key} data-reached={step.reached}>
+                <span className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-black ${step.reached ? 'bg-gain text-white' : 'bg-neutral/40 text-ink-secondary'}`}>{step.reached ? '✓' : i + 1}</span>
+                <span className="font-semibold text-ink-primary">{step.label}</span>
+                <span className="tabular-nums text-ink-muted">2 年期 &lt; {step.y2Below.toFixed(2)}%{step.reached ? '' : `，还差 ${Math.ceil(gap)}bp`}</span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      <details className="mt-2">
+        <summary className="cursor-pointer text-xs font-semibold text-ink-secondary">历史上：2 年期跌破政策利率以后</summary>
+        <div className="mt-1 overflow-x-auto">
+          <table className="w-full min-w-[30rem] text-xs tabular-nums">
+            <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">周期</th><th className="pr-2 font-normal">跌破那天</th><th className="pr-2 font-normal">比第一次降息早</th><th className="pr-2 font-normal">之后一年纳指</th><th className="font-normal">说明</th></tr></thead>
+            <tbody>
+              {PIVOT_HISTORY.map((row) => (
+                <tr key={row.cycle} className="border-t border-neutral/20">
+                  <td className="py-1 pr-2">{row.cycle}</td>
+                  <td className="pr-2">{row.date}</td>
+                  <td className="pr-2">{row.leadDays} 天</td>
+                  <td className={`pr-2 font-bold ${row.ndx12m < 0 ? 'text-loss' : 'text-gain'}`}>{signed(row.ndx12m, '%')}</td>
+                  <td className="text-ink-secondary">{row.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-1 text-[11px] text-ink-muted">顺序总是：债券先转 → 美联储嘴上改口 → 真降息。第一次降息往往不是买点（2001、2007 年是衰退才降）。错的那次（2000 年）是泡沫破裂 + 衰退，所以转鸽确认时还要看衰退检查。只有 5 次，当参考，不当保证。</p>
+        </div>
+      </details>
+    </div>
+  );
+}
+
 // 聪明钱：2 年期 / 10 年期国债 vs 政策利率 + 这一轮放鹰时间表（2026-12-08 用户要求）。规则在 fedWatch.ts smartMoneyView。
 function SmartMoneyCard({ data, view }: { data: FedWatchData; view: FedView }) {
   const sm = useMemo(() => smartMoneyView(data, view.buy?.smartAlarm ?? null), [data, view.buy]);
@@ -240,6 +300,7 @@ function SmartMoneyCard({ data, view }: { data: FedWatchData; view: FedView }) {
         <div className="rounded-lg bg-surface-overlay/60 p-2"><p className="text-ink-muted">10 年期</p><p className="text-base font-bold tabular-nums">{pct(sm.y10)}</p>{sm.y10Start !== null && <p className="text-[11px] text-ink-muted">这一轮起点 {pct(sm.y10Start)}</p>}</div>
         <div className="rounded-lg bg-surface-overlay/60 p-2"><p className="text-ink-muted">政策利率</p><p className="text-base font-bold tabular-nums">{sm.lower === null || sm.upper === null ? '—' : `${sm.lower.toFixed(2)}–${sm.upper.toFixed(2)}%`}</p><p className="text-[11px] text-ink-muted">{sm.asOf}</p></div>
       </div>
+      <PivotProgress data={data} />
       <div className="mt-3 h-48 md:h-56">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={sm.chart} margin={{ top: 14, right: 12, bottom: 0, left: 0 }}>

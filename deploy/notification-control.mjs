@@ -144,8 +144,10 @@ export function notificationPermission(settings, event, now = new Date(), { retr
   // TQQQ 开仓闸门（2026-11-21 用户要求）：开闸、关闸、放开下一批、闸门关着却加仓——必须推到手机。
   // 「设置」页已隐藏，所以不受总开关、免打扰、类别开关限制，只认自己的 tqqqGate 开关（缺省为开）。
   // 这类事件一年也就几条，不会刷屏。
-  if (event.category === 'tqqqGate') {
-    if (settings.tqqqGate === false) return 'tqqq_gate_disabled';
+  // 转鸽进度（2026-12-10 用户要求）：快转鸽 / 转鸽确认 / 转鸽取消，一年也就几条，同样必须推到手机。
+  if (event.category === 'tqqqGate' || event.category === 'fedPivot') {
+    if (event.category === 'tqqqGate' && settings.tqqqGate === false) return 'tqqq_gate_disabled';
+    if (event.category === 'fedPivot' && settings.fedPivot === false) return 'fed_pivot_disabled';
     if (event.createdAt) {
       const created = Date.parse(event.createdAt);
       if (!Number.isFinite(created) || created > +now + 30_000) return 'expired';

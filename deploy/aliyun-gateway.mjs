@@ -78,6 +78,7 @@ import { evaluateTqqqGate, tqqqGateEvents, tqqqGateNote, tqqqHoldings, walkTqqqL
 import { buildShameWall } from './shame-wall.mjs';
 import { createNetWorthRoute } from './net-worth.mjs';
 import { createFedWatchRoute } from './fed-watch.mjs';
+import { fedPivotEvents, fedPivotStage } from './fed-pivot.mjs';
 import { createJsonFileCache } from './json-file-cache.mjs';
 import { betaSymbolsFromPositions, computeBetaStats } from './portfolio-beta.mjs';
 import { adjustedClosesFromYahoo, buildQqqSpyGap } from './qqq-spy-gap.mjs';
@@ -1236,6 +1237,51 @@ async function runTqqqGateAlerts({ gate, holdings, session, now }) {
   await writeAlertLog(PORTFOLIO_ALERTS_ROOT, entries.length ? appendAlerts(withState, entries, now) : withState);
 }
 
+// 转鸽进度（规则见 fed-pivot.mjs / src/fedWatch.ts fedPivot）：每小时看一次美联储缓存，
+// 进入「快转鸽」「转鸽确认」或退回「还没转鸽」就推手机。状态存在 states.fedPivot，第一次运行只记状态。
+let fedPivotRunning = false;
+async function runFedPivotCycle() {
+  if (fedPivotRunning) return;
+  fedPivotRunning = true;
+  try {
+    const fed = await handleFedWatchRoute.load();
+    const current = fedPivotStage(fed?.series);
+    if (!current) return;
+    const store = await readAlertLog(PORTFOLIO_ALERTS_ROOT);
+    const previous = store.states?.fedPivot && typeof store.states.fedPivot === 'object' ? store.states.fedPivot : null;
+    const { events, state } = fedPivotEvents(previous, current);
+    const now = new Date();
+    const entries = [];
+    for (const [index, event] of events.entries()) {
+      const result = await dispatchAndLogAlert({
+        key: event.dedupe_key,
+        dedupeKey: event.dedupe_key,
+        category: 'fedPivot',
+        title: event.title,
+        body: event.body,
+        createdAt: new Date(+now + index).toISOString(),
+        presentation: { group: 'fed-pivot', level: event.level },
+      }, {}, { log: false });
+      entries.push({
+        dedupe_key: event.dedupe_key,
+        category: 'other',
+        symbol: null,
+        icon: '🕊',
+        text: `${event.title}\n${event.body}`,
+        pushed: result?.status === 'sent',
+        push_state: result?.status === 'sent' ? 'sent' : result?.reason || result?.status || 'not_pushed',
+        occurred_at: now.toISOString(),
+      });
+    }
+    const withState = { ...store, states: { ...(store.states || {}), fedPivot: state } };
+    await writeAlertLog(PORTFOLIO_ALERTS_ROOT, entries.length ? appendAlerts(withState, entries, now) : withState);
+  } catch (error) {
+    console.warn(`fed pivot alerts failed: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    fedPivotRunning = false;
+  }
+}
+
 // 每天收盘审查之后算一次提醒效果：每条提醒之后第 1 / 5 / 20 个交易日的涨跌，
 // 以及同期 QQQ。只读行情，不碰阈值，也不发通知；结果存盘，网页只读。
 const ALERT_OUTCOME_SYMBOL_LIMIT = 60;
@@ -1915,6 +1961,8 @@ const realtimeMonitorTimer = setInterval(runRealtimeMonitorCycle, REALTIME_TICK_
 const pushRetryTimer = setInterval(runPushRetryCycle, PUSH_RETRY_TICK_MS);
 const quantDecisionTimer = setInterval(runStoredQuantDecisionCycle, QUANT_DECISION_INTERVAL_MS);
 const channelReviewTimer = setInterval(runStoredChannelReviewCycle, CHANNEL_REVIEW_INTERVAL_MS);
+const fedPivotTimer = setInterval(runFedPivotCycle, 60 * 60_000);
+void runFedPivotCycle();
 void runStoredQuantDecisionCycle();
 void runStoredChannelReviewCycle();
 // 旧账：零碎持仓被当成交易记过的那几条，启动时标成「已作废」并写明原因，不删除。
@@ -1984,4 +2032,5 @@ server.on('close', () => {
   clearInterval(pushRetryTimer);
   clearInterval(quantDecisionTimer);
   clearInterval(channelReviewTimer);
+  clearInterval(fedPivotTimer);
 });

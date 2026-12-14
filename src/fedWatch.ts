@@ -980,3 +980,80 @@ export function smartMoneyBlock(point: Pick<BuyPoint, 'smartAlarm' | 'spreadBp'>
   }
   return { noBuy: true, noLever: true, short: `债券报警：押加息${bp}`, text: `债券还押加息${bp}（≥ 75bp，聪明钱报警）：不准买入，等回落到 50bp 以下` };
 }
+
+// ── 转鸽进度（2026-12-10 用户要求）──
+//   股市不等美联储降息、也不等它嘴上改口，而是在「债券不再押加息」时就开始涨。最准的一条：2 年期国债跌破政策利率上限（市场开始押降息）。
+//   只在「美联储最近一次动利率是加息」时看（已经在降息了就不算转鸽）。三步：
+//     1. 报警解除：押加息（2 年期 − 政策利率中值）< 50bp；
+//     2. 快转鸽：2 年期 < 政策利率上限 + 25bp；
+//     3. 转鸽确认：2 年期 < 政策利率上限。衰退检查亮红灯时是衰退型，别当买点（2000 年那次就是）。
+export const PIVOT_RULES = { nearAboveUpperBp: 25 } as const;
+
+/**
+ * 历次加息周期：2 年期跌破政策利率上限那天（scratchpad cycles2.py；1994–2023，政策利率按历史记录，纳指 100）。
+ * 5 次对 4 次；2000 年泡沫破裂 + 衰退，降息以后又跌了快 2 年。
+ */
+export const PIVOT_HISTORY = [
+  { cycle: '1994–95', date: '1995-05-25', leadDays: 42, ndx12m: 38, note: '软着陆，预防式降息' },
+  { cycle: '1999–2000', date: '2000-06-05', leadDays: 212, ndx12m: -48, note: '泡沫破裂 + 衰退：错了' },
+  { cycle: '2004–06', date: '2006-06-29', leadDays: 446, ndx12m: 23, note: '停在高位 15 个月，次贷爆了才降' },
+  { cycle: '2015–18', date: '2018-12-31', leadDays: 212, ndx12m: 38, note: '纳指最低点（12/24）后 1 周；鲍威尔 1/4 才改口' },
+  { cycle: '2022–23', date: '2022-12-14', leadDays: 644, ndx12m: 42, note: '比纳指最低点（12/28）早 2 周；比最后一次加息还早 7 个月' },
+] as const;
+
+export type PivotStage = 'off' | 'hiking' | 'near' | 'pivot';
+
+export interface FedPivot {
+  stage: PivotStage;
+  asOf: string;
+  y2: number;
+  upper: number;
+  lower: number;
+  /** 最近一次动利率 */
+  lastMove: { date: string; bp: number } | null;
+  steps: { key: 'clear' | 'near' | 'pivot'; label: string; y2Below: number; reached: boolean }[];
+  recession: RecessionCheck['level'];
+  title: string;
+  action: string;
+}
+
+export function fedPivot(data: FedWatchData | null, rules = PIVOT_RULES, buyRules = BUY_RULES): FedPivot | null {
+  const series = data?.series;
+  const dgs2 = series?.DGS2;
+  if (!series || !dgs2?.length) return null;
+  const [asOf, y2] = dgs2[dgs2.length - 1];
+  const upper = valueAt(series.DFEDTARU, asOf);
+  const lower = valueAt(series.DFEDTARL, asOf);
+  if (upper === null || lower === null) return null;
+  const up = series.DFEDTARU ?? [];
+  let lastMove: FedPivot['lastMove'] = null;
+  for (let i = up.length - 1; i > 0; i -= 1) {
+    if (up[i][1] !== up[i - 1][1]) { lastMove = { date: up[i][0], bp: Math.round((up[i][1] - up[i - 1][1]) * 100) }; break; }
+  }
+  const mid = (upper + lower) / 2;
+  const steps: FedPivot['steps'] = [
+    { key: 'clear', label: '报警解除（押加息 < 50bp）', y2Below: mid + buyRules.alarmExitBp / 100, reached: false },
+    { key: 'near', label: '快转鸽（离政策利率上限 < 25bp）', y2Below: upper + rules.nearAboveUpperBp / 100, reached: false },
+    { key: 'pivot', label: '转鸽确认（跌破政策利率上限）', y2Below: upper, reached: false },
+  ];
+  for (const step of steps) step.reached = y2 < step.y2Below;
+  const recession = recessionCheck(series).level;
+  const hiking = lastMove !== null && lastMove.bp > 0;
+  const stage: PivotStage = !hiking ? 'off' : y2 < upper ? 'pivot' : y2 < upper + rules.nearAboveUpperBp / 100 ? 'near' : 'hiking';
+  const p = (v: number) => `${v.toFixed(2)}%`;
+  const texts: Record<PivotStage, { title: string; action: string }> = {
+    off: { title: '美联储最近一次是降息，不在加息周期里', action: '转鸽进度只在加息周期里看' },
+    hiking: {
+      title: `还没转鸽：2 年期 ${p(y2)}，要跌到 ${p(upper + rules.nearAboveUpperBp / 100)} 以下才算快转鸽、跌破 ${p(upper)} 才算转鸽确认`,
+      action: '按聪明钱卡片的规则做；不用等美联储讲话，债券一转这里就提醒',
+    },
+    near: {
+      title: `快转鸽了：2 年期 ${p(y2)}，离政策利率上限 ${p(upper)} 不到 ${rules.nearAboveUpperBp}bp`,
+      action: '准备好要买的指数和分批计划，等 2 年期跌破政策利率上限确认',
+    },
+    pivot: recession === 'recession'
+      ? { title: `转鸽了，但是衰退型：2 年期 ${p(y2)} 跌破政策利率上限 ${p(upper)}，衰退检查亮红灯`, action: '别当买点（2000、2007 年降息以后又跌了很久）。等衰退检查转好再按阶梯买指数' }
+      : { title: `转鸽确认：2 年期 ${p(y2)} 跌破政策利率上限 ${p(upper)}，市场开始押降息`, action: '历史上 5 次对 4 次：按阶梯分批买指数（QQQM / VOO），不加杠杆起步' },
+  };
+  return { stage, asOf, y2, upper, lower, lastMove, steps, recession, ...texts[stage] };
+}

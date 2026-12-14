@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   beijingTime, buildFedView, expectationView, fedLadderNote, fomcReleaseAt, inflationBreakdown, marketPricing, meetingReaction, meetingsAround,
   buyHistory, buyOutcome, buyText, hawkTurns, oilBaseEffect, withLiveIndex, rateHistory, recessionCheck, valueAt,
-  smartMoneyBlock, smartMoneyLead, smartMoneyView,
+  fedPivot, smartMoneyBlock, smartMoneyLead, smartMoneyView,
   type BuyPoint, type FedWatchData, type FredSeries,
 } from './fedWatch';
 
@@ -384,5 +384,32 @@ describe('议息会议', () => {
     ];
     expect(meetingReaction(history, fomc[1])).toMatchObject({ before: 80, after: 65, read: 'dovish' });
     expect(meetingReaction(history.slice(0, 1), fomc[1])).toBeNull();
+  });
+});
+
+describe('转鸽进度', () => {
+  const data = (y2: number, moves: [string, number][] = [['2026-01-01', 3.75], ['2026-09-17', 4]], extra: FedWatchData['series'] = {}): FedWatchData => ({
+    fetchedAt: '', errors: [], mpt: null,
+    series: { DGS2: [['2026-12-08', 4.83], ['2026-12-09', y2]], DFEDTARU: moves, DFEDTARL: moves.map(([d, v]) => [d, v - 0.25] as [string, number]), ...extra },
+  });
+  it('还没转鸽：三步都没到，写清 2 年期要跌到哪', () => {
+    const pivot = fedPivot(data(4.78))!;
+    expect(pivot.stage).toBe('hiking');
+    expect(pivot.lastMove).toEqual({ date: '2026-09-17', bp: 25 });
+    expect(pivot.steps.map((s) => [s.key, +s.y2Below.toFixed(3), s.reached])).toEqual([['clear', 4.375, false], ['near', 4.25, false], ['pivot', 4, false]]);
+    expect(pivot.title).toContain('跌破 4.00%');
+  });
+  it('快转鸽 → 转鸽确认；衰退红灯时是衰退型', () => {
+    expect(fedPivot(data(4.2))).toMatchObject({ stage: 'near' });
+    expect(fedPivot(data(4.2))!.steps.map((s) => s.reached)).toEqual([true, true, false]);
+    const pivot = fedPivot(data(3.95))!;
+    expect(pivot.stage).toBe('pivot');
+    expect(pivot.action).toContain('买指数');
+    const bad = fedPivot(data(3.95, undefined, { SAHMREALTIME: [['2026-11-01', 0.6]] }))!;
+    expect(bad.recession).toBe('recession');
+    expect(bad.title).toContain('衰退型');
+  });
+  it('最近一次是降息：不在加息周期', () => {
+    expect(fedPivot(data(3.4, [['2026-01-01', 4], ['2026-09-17', 3.75]]))?.stage).toBe('off');
   });
 });
