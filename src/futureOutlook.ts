@@ -7,15 +7,20 @@
 // 期权（用户 2026-12-14）：单独列。按「半年后」算——半年后标的到了 +1 线 / 下沿 / 原地不动，期权值多少。
 //   用 Black-Scholes 重新定价：波动率从现在的期权价格反推（反推不出来用券商给的 IV），利率 4%，
 //   剩余时间 = 到期日 − 半年；不到半年就到期的，按到期那天的内在价值算。时间损耗就在这里面，不是拍的平均值。
+// 涨回到哪条线可以切（用户 2026-12-14）：+0.5 / +0.8 / +1 / +1.3。期权的时间跟着距离走：从现在涨到 +1 线按半年算，
+//   近的线按比例更早到（时间损耗少），+1.3 更晚到（损耗多）；最少按 1 个月。下沿、原地不动仍按半年。
 // 只是假设：均线和 σ 按今天不动算，真实走势会变；波动率按现在不变算。
 import { leverageFactorForSymbol, leverageUnderlyingForSymbol } from './leverageMap';
 import { listScenarioFamilies, scenarioFamilyFor, simulateScenario } from './scenario';
 import type { HoldingMetric, QuantChannelAlert } from './types';
 
 export const OUTLOOK_RULES = {
-  /** 涨回到哪：Z = +1 */
+  /** 涨回到哪：默认 Z = +1；可以切这几条线 */
   upZ: 1,
-  /** 期权按多久以后算（年） */
+  zLevels: [0.5, 0.8, 1, 1.3],
+  /** 期权最少按多久到（年） */
+  minYears: 1 / 12,
+  /** 期权：从现在涨到 +1 线按多久算（年）；下沿 / 原地不动也按这么久 */
   optionHorizonYears: 0.5,
   /** 无风险利率 */
   riskFree: 0.04,
@@ -103,11 +108,19 @@ export interface OptionOutlookRow {
   underlying: string;
   underlyingNow: number;
   underlyingAtPlusOne: number;
+  /** 涨到所选的线要多久（年）、大约哪个月 */
+  upYears: number;
+  upMonth: string;
+  /** 四条线各自：多久到、标的多少、期权值多少 */
+  ladder: { z: number; years: number; month: string; underlying: number; value: number }[];
   /** 买入成本；读不到为 null */
   cost: number | null;
-  /** 半年后标的要到多少才回本（期权值 = 成本）；10 倍内到不了为 null */
+  /** 涨到哪条线（Z）才回本（时间也按距离算）；Z 4 以内到不了为 null */
+  breakEvenZ: number | null;
+  /** 回本那条线对应的标的价格、大约哪个月 */
   breakEven: number | null;
-  /** 半年后涨回 +1，期权还是低于买入成本 */
+  breakEvenMonth: string | null;
+  /** 涨到所选的线，期权还是低于买入成本 */
   upBelowCost: boolean;
   /** 每股成本（期权权利金） */
   costPerShare: number | null;
@@ -144,8 +157,10 @@ export function portfolioOutlook(input: {
   alerts: Record<string, QuantChannelAlert> | null | undefined;
   totalAssets: number;
   now?: Date;
+  targetZ?: number;
 }): PortfolioOutlook | null {
   const { alerts, totalAssets } = input;
+  const targetZ = input.targetZ ?? OUTLOOK_RULES.upZ;
   const holdings = input.holdings.filter((metric) => metric.holding.assetType !== 'option');
   if (!alerts || !Number.isFinite(totalAssets) || totalAssets <= 0) return null;
   const families: OutlookFamily[] = [];
@@ -155,7 +170,7 @@ export function portfolioOutlook(input: {
   const allFamilies = new Set(holdings.map((metric) => scenarioFamilyFor(metric.holding)).filter(Boolean));
   for (const family of [...allFamilies].sort()) {
     const value = holdings.filter((metric) => scenarioFamilyFor(metric.holding) === family).reduce((sum, metric) => sum + (Number.isFinite(metric.marketValue) ? metric.marketValue : 0), 0);
-    const geometry = channelGeometry(alerts[family]);
+    const geometry = channelGeometry(alerts[family], targetZ);
     if (!geometry) {
       if (value > 0) missing.push(family);
       continue;
@@ -181,7 +196,7 @@ export function portfolioOutlook(input: {
       boughtHigh: costPrice !== null && costPrice > geometry.plusOne,
     });
   }
-  const options = optionOutlook({ holdings: input.holdings, alerts, now: input.now });
+  const options = optionOutlook({ holdings: input.holdings, alerts, now: input.now, targetZ });
   if (!families.length && !options.rows.length) return null;
   const upPnl = families.reduce((sum, row) => sum + row.upPnl, 0);
   const downPnl = families.reduce((sum, row) => sum + row.downPnl, 0);
@@ -233,8 +248,10 @@ export function optionOutlook(input: {
   alerts: Record<string, QuantChannelAlert> | null | undefined;
   now?: Date;
   horizonYears?: number;
+  targetZ?: number;
 }): OptionOutlook {
   const now = input.now ?? new Date();
+  const targetZ = input.targetZ ?? OUTLOOK_RULES.upZ;
   const horizon = input.horizonYears ?? OUTLOOK_RULES.optionHorizonYears;
   const rows: OptionOutlookRow[] = [];
   const skipped: string[] = [];
@@ -266,10 +283,19 @@ export function optionOutlook(input: {
     if (!vol) { skipped.push(holding.symbol); continue; }
     const left = Math.max(0, years - horizon);
     const underlyingAt = (familyTarget: number) => Math.max(0.01, spot * (1 + factor * (familyTarget / familySpot - 1)));
-    const valueAtUnderlying = (underlying: number) => bsPrice(option.optionType, underlying, strike, left, vol) * contracts * multiplier;
-    const priceAt = (familyTarget: number) => valueAtUnderlying(underlyingAt(familyTarget));
+    const valueAt = (familyTarget: number, after: number) => bsPrice(option.optionType, underlyingAt(familyTarget), strike, Math.max(0, years - after), vol) * contracts * multiplier;
+    const priceAt = (familyTarget: number) => valueAt(familyTarget, horizon);
+    // 涨到 Z 这条线：多久到、期权那时值多少
+    const atZ = (z: number) => {
+      const after = yearsToReach(geometry.z, z, horizon);
+      const familyTarget = Math.max(familySpot, geometry.mid + z * geometry.sigma);
+      return { z, years: after, month: monthAfter(now, after), underlying: underlyingAt(familyTarget), value: valueAt(familyTarget, after) };
+    };
     const cost = metric.costKnown && metric.cost > 0 ? metric.cost : null;
-    const up = priceAt(Math.max(familySpot, geometry.plusOne));
+    const target = atZ(targetZ);
+    const up = target.value;
+    const breakEvenZ = cost === null ? null : solveZ((z) => atZ(z).value - cost, geometry.z);
+    const breakEvenAt = breakEvenZ === null ? null : atZ(breakEvenZ);
     rows.push({
       id: holding.id,
       symbol: holding.symbol,
@@ -280,14 +306,19 @@ export function optionOutlook(input: {
       up,
       down: priceAt(Math.min(familySpot, geometry.lower)),
       daysLeftAfter: Math.round(left * 365.25),
+      upYears: target.years,
+      upMonth: target.month,
+      ladder: OUTLOOK_RULES.zLevels.map(atZ),
       vol,
       optionType: option.optionType,
       strike,
       underlying: optionUnderlying,
       underlyingNow: spot,
-      underlyingAtPlusOne: underlyingAt(Math.max(familySpot, geometry.plusOne)),
+      underlyingAtPlusOne: target.underlying,
       cost,
-      breakEven: cost === null ? null : solveUnderlying(valueAtUnderlying, cost, spot, option.optionType),
+      breakEvenZ,
+      breakEven: breakEvenAt?.underlying ?? null,
+      breakEvenMonth: breakEvenAt?.month ?? null,
       upBelowCost: cost !== null && up < cost,
       costPerShare: cost === null ? null : cost / (contracts * multiplier),
     });
@@ -326,8 +357,10 @@ export function buyTrials(input: {
   fixedAmount?: number;
   /** 债券报警（fedWatch.smartMoneyBlock）：通道下方也先别买 */
   blocked?: boolean;
+  targetZ?: number;
 }): BuyTrial[] {
   const { holdings, alerts } = input;
+  const line = `+${input.targetZ ?? OUTLOOK_RULES.upZ}`;
   if (!alerts) return [];
   const fixed = isPositive(input.fixedAmount) ? input.fixedAmount : OUTLOOK_RULES.defaultAmount;
   const held = new Map<string, { value: number; price: number }>();
@@ -341,7 +374,7 @@ export function buyTrials(input: {
   const symbols = [...OUTLOOK_RULES.indexes, ...[...held.keys()].filter((s) => !(OUTLOOK_RULES.indexes as readonly string[]).includes(s)).sort()];
   const rows: BuyTrial[] = [];
   for (const symbol of symbols) {
-    const geometry = channelGeometry(alerts[symbol]);
+    const geometry = channelGeometry(alerts[symbol], input.targetZ);
     if (!geometry) continue;
     const mine = held.get(symbol);
     const fromHolding = input.amountMode !== 'fixed' && Boolean(mine && mine.value > 0);
@@ -356,10 +389,10 @@ export function buyTrials(input: {
     const title = zone === 'top'
       ? `通道上方，不能买：现在买 ${k(amount)}，跌回下沿会亏 ${k(downPnl)}（${downPct.toFixed(0)}%）`
       : zone === 'bottom' && input.blocked
-        ? `通道下方，但债券报警先别买：等报警解除再买 ${k(amount)}，涨回 +1 线能赚 ${k(upPnl)}（+${upPct.toFixed(0)}%）`
+        ? `通道下方，但债券报警先别买：等报警解除再买 ${k(amount)}，涨回 ${line} 线能赚 ${k(upPnl)}（+${upPct.toFixed(0)}%）`
         : zone === 'bottom'
-        ? `通道下方，可以按阶梯买：现在买 ${k(amount)}，涨回 +1 线能赚 ${k(upPnl)}（+${upPct.toFixed(0)}%）`
-        : `通道中间：现在买 ${k(amount)}，涨回 +1 赚 ${k(upPnl)}，跌回下沿亏 ${k(downPnl)}`;
+        ? `通道下方，可以按阶梯买：现在买 ${k(amount)}，涨回 ${line} 线能赚 ${k(upPnl)}（+${upPct.toFixed(0)}%）`
+        : `通道中间：现在买 ${k(amount)}，涨回 ${line} 赚 ${k(upPnl)}，跌回下沿亏 ${k(downPnl)}`;
     rows.push({ symbol, zone, z: geometry.z, spot, plusOne: geometry.plusOne, lower: geometry.lower, amount, fromHolding, upPnl, upPct, downPnl, downPct, title });
   }
   return rows;
@@ -369,15 +402,33 @@ function isPositive(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
-/** 半年后标的价格要到多少，期权才值 target（call 往上找、put 往下找）；找不到返回 null */
-function solveUnderlying(valueAt: (underlying: number) => number, target: number, spot: number, type: 'call' | 'put'): number | null {
-  let lo = type === 'call' ? spot * 0.01 : spot * 0.01;
-  let hi = spot * 10;
-  const f = (x: number) => (type === 'call' ? valueAt(x) - target : target - valueAt(x));
-  if (f(hi) < 0 || f(lo) > 0) return null;
-  for (let i = 0; i < 80; i += 1) {
-    const mid = (lo + hi) / 2;
-    if (f(mid) >= 0) hi = mid; else lo = mid;
+/** 从现在的 Z 涨到 zTarget 要多久：涨到 +1 按 horizon（半年），按距离比例；最少 1 个月。已经在上面 / 现在就在 +1 上面 → horizon */
+export function yearsToReach(zNow: number, zTarget: number, horizon: number = OUTLOOK_RULES.optionHorizonYears): number {
+  if (zTarget <= zNow || zNow >= OUTLOOK_RULES.upZ) return horizon;
+  return Math.max(OUTLOOK_RULES.minYears, horizon * (zTarget - zNow) / (OUTLOOK_RULES.upZ - zNow));
+}
+
+function monthAfter(now: Date, years: number): string {
+  return new Date(now.getTime() + years * 365.25 * 86_400_000).toISOString().slice(0, 7);
+}
+
+/** 涨到哪条线（Z）期权才值回成本；gap(z) = 期权值 − 成本。
+ *  线越高要等越久，快到期时期权反而会掉价（不是单调的），所以从现在的 Z 往上一格一格找第一条回本的线，再细化。Z 3 以内到不了返回 null */
+function solveZ(gap: (z: number) => number, zNow: number): number | null {
+  const step = 0.05;
+  let prev = zNow;
+  if (gap(prev) >= 0) return prev;
+  for (let z = zNow + step; z <= 3 + 1e-9; z += step) {
+    if (gap(z) >= 0) {
+      let lo = prev;
+      let hi = z;
+      for (let i = 0; i < 40; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (gap(mid) >= 0) hi = mid; else lo = mid;
+      }
+      return hi;
+    }
+    prev = z;
   }
-  return (lo + hi) / 2;
+  return null;
 }

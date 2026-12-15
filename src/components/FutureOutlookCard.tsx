@@ -70,11 +70,13 @@ function AfterVsCost({ after, cost, money }: { after: number; cost: number | nul
   );
 }
 
-// 未来预期（用户 2026-12-14）：涨回 +1 线 / 跌回下沿时总资产是多少；现在买入，之后会赚 / 亏多少
+// 未来预期（用户 2026-12-14）：涨回所选的线（+0.5 / +0.8 / +1 / +1.3）/ 跌回下沿时总资产是多少；现在买入，之后会赚 / 亏多少
 export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blocked = false }: Props) {
   const [mode, setMode] = useState<'holding' | 'fixed'>('holding');
-  const outlook = useMemo(() => portfolioOutlook({ holdings: metrics.holdingsMetrics, alerts, totalAssets: metrics.totalValue }), [metrics, alerts]);
-  const trials = useMemo(() => buyTrials({ holdings: metrics.holdingsMetrics, alerts, amountMode: mode, blocked }), [metrics, alerts, mode, blocked]);
+  const [targetZ, setTargetZ] = useState<number>(OUTLOOK_RULES.upZ);
+  const outlook = useMemo(() => portfolioOutlook({ holdings: metrics.holdingsMetrics, alerts, totalAssets: metrics.totalValue, targetZ }), [metrics, alerts, targetZ]);
+  const trials = useMemo(() => buyTrials({ holdings: metrics.holdingsMetrics, alerts, amountMode: mode, blocked, targetZ }), [metrics, alerts, mode, blocked, targetZ]);
+  const line = `+${targetZ}`;
   if (!outlook && !trials.length) return null;
   const money = (value: number) => formatDisplayMoney(value, displayCurrency, rates);
   const signedMoney = (value: number) => `${value > 0 ? '+' : ''}${money(value)}`;
@@ -85,11 +87,21 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
         <h2 className="text-base font-bold text-ink-primary">🔮 未来预期</h2>
         {outlook && <span className="text-xs text-ink-muted tabular-nums">现在总资产 {money(outlook.totalAssets)}</span>}
       </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold text-ink-secondary">涨回到哪条线</span>
+        <div className="flex overflow-hidden rounded-lg border border-neutral/50 text-xs" role="group" aria-label="涨回到哪条线" data-target-z={targetZ}>
+          {OUTLOOK_RULES.zLevels.map((z) => (
+            <button key={z} type="button" onClick={() => setTargetZ(z)} aria-pressed={targetZ === z} data-z-button={z}
+              className={`px-3 py-1 font-bold tabular-nums ${targetZ === z ? 'bg-ink-primary text-surface-raised' : 'text-ink-secondary'}`}>+{z}</button>
+          ))}
+        </div>
+        <span className="text-[11px] text-ink-muted">期权时间：涨到 +1 按半年，近的线早到、+1.3 晚到</span>
+      </div>
 
       {outlook && (
         <div className="mt-2 grid gap-2 sm:grid-cols-2" data-outlook-cases>
-          <CaseTile label="涨回 +1 线时，总资产" hint="没到 +1 线的持仓都涨回各自通道的 +1 线" item={outlook.up} tone="gain" money={money}
-            split={outlook.options.rows.length ? `正股 ${signedMoney(outlook.stocks.up)} · 期权（半年后）${signedMoney(outlook.options.up - outlook.options.value)}` : undefined} />
+          <CaseTile label={`涨回 ${line} 线时，总资产`} hint={`没到 ${line} 线的持仓都涨回各自通道的 ${line} 线`} item={outlook.up} tone="gain" money={money}
+            split={outlook.options.rows.length ? `正股 ${signedMoney(outlook.stocks.up)} · 期权（到那条线时）${signedMoney(outlook.options.up - outlook.options.value)}` : undefined} />
           <CaseTile label="跌回通道下沿时，总资产" hint="还在下沿上面的持仓都跌回各自通道的下沿" item={outlook.down} tone="loss" money={money}
             split={outlook.options.rows.length ? `正股 ${signedMoney(outlook.stocks.down)} · 期权（半年后）${signedMoney(outlook.options.down - outlook.options.value)}` : undefined} />
         </div>
@@ -99,19 +111,19 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
         <div className={`mt-3 grid gap-2 ${outlook.options.rows.length ? 'lg:grid-cols-2' : ''}`}>
           <div className="rounded-xl border border-neutral/40 p-3" data-outlook-stocks>
             <h3 className="text-sm font-bold text-ink-primary">正股 / ETF · 跟成本比</h3>
-            <p className="text-[11px] text-ink-muted">涨回去不一定赚：买贵了、买多了，涨回 +1 可能只是回本，甚至还亏</p>
+            <p className="text-[11px] text-ink-muted">涨回去不一定赚：买贵了、买多了，涨回 {line} 可能只是回本，甚至还亏</p>
             <div className="mt-1 overflow-x-auto">
               <table className="w-full min-w-[34rem] text-xs tabular-nums">
-                <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">代码</th><th className="pr-2 font-normal">成本 → 现在</th><th className="pr-2 font-normal">涨回 +1</th><th className="font-normal">跌回下沿</th></tr></thead>
+                <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">代码</th><th className="pr-2 font-normal">成本 → 现在</th><th className="pr-2 font-normal">涨回 {line}</th><th className="font-normal">跌回下沿</th></tr></thead>
                 <tbody>
                   {outlook.families.map((row) => (
                     <tr key={row.symbol} className="border-t border-neutral/20 align-top" data-stock-row={row.symbol}>
                       <td className="py-1 pr-2">
                         <div className="font-semibold">{row.symbol} <span className="font-normal text-ink-muted">Z {row.z.toFixed(2)}</span></div>
                         {row.costPrice !== null && (
-                          <div className="text-[10px] text-ink-muted">成本价 {row.costPrice.toFixed(2)} · +1 线 {row.plusOne.toFixed(2)}</div>
+                          <div className="text-[10px] text-ink-muted">成本价 {row.costPrice.toFixed(2)} · {line} 线 {row.plusOne.toFixed(2)}</div>
                         )}
-                        {row.boughtHigh && <span className="mt-0.5 inline-block rounded bg-loss px-1.5 text-[10px] font-black text-white" data-bought-high>买贵了：成本价比 +1 线还高</span>}
+                        {row.boughtHigh && <span className="mt-0.5 inline-block rounded bg-loss px-1.5 text-[10px] font-black text-white" data-bought-high>买贵了：成本价比 {line} 线还高</span>}
                       </td>
                       <td className="py-1 pr-2"><NowVsCost value={row.value} cost={row.cost} money={money} /></td>
                       <td className="py-1 pr-2"><AfterVsCost after={row.value + row.upPnl} cost={row.cost} money={money} /></td>
@@ -137,26 +149,30 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
           </div>
           {outlook.options.rows.length > 0 && (
             <div className="rounded-xl border border-neutral/40 p-3" data-outlook-options>
-              <h3 className="text-sm font-bold text-ink-primary">期权 · 半年后 · 跟成本比</h3>
-              <p className="text-[11px] text-ink-muted">半年后标的到了那个位置，期权还值多少（已经扣掉半年的时间损耗），再跟当初买的钱比</p>
+              <h3 className="text-sm font-bold text-ink-primary">期权 · 跟成本比</h3>
+              <p className="text-[11px] text-ink-muted">标的到了那条线时，期权还值多少（已经扣掉这段时间的损耗），再跟当初买的钱比。不动 / 跌回下沿按半年</p>
               {outlook.options.rows.some((row) => row.upBelowCost) && (
                 <div className="mt-2 rounded-lg border border-loss/40 bg-loss/10 p-2 text-xs leading-relaxed text-ink-primary" data-option-cost-warning>
                   <strong className="text-loss">⚠️ 要买期权，先回来看这里：</strong>
-                  半年后就算正股涨回 +1 线，标「还亏」的期权扣掉时间损耗后还是回不到买入价。正股回到原位就回本，期权不会——这就是期权比正股多出来的风险。
+                  就算正股涨回 {line} 线，标「还亏」的期权扣掉时间损耗后还是回不到买入价。正股回到原位就回本，期权不会——这就是期权比正股多出来的风险。
                 </div>
               )}
               <div className="mt-1 overflow-x-auto">
                 <table className="w-full min-w-[40rem] text-xs tabular-nums">
-                  <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">合约</th><th className="pr-2 font-normal">成本 → 现在</th><th className="pr-2 font-normal">半年后不动</th><th className="pr-2 font-normal">涨回 +1</th><th className="font-normal">跌回下沿</th></tr></thead>
+                  <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">合约</th><th className="pr-2 font-normal">成本 → 现在</th><th className="pr-2 font-normal">半年后不动</th><th className="pr-2 font-normal">涨回 {line}</th><th className="font-normal">跌回下沿</th></tr></thead>
                   <tbody>
                     {outlook.options.rows.map((row) => (
                       <tr key={row.id} className="border-t border-neutral/20 align-top" data-option-row={row.symbol} data-option-cost={row.cost === null ? 'unknown' : row.upBelowCost ? 'below' : 'ok'}>
                         <td className="py-1 pr-2">
                           <div className="font-semibold">{row.label}{row.daysLeftAfter === 0 && <span className="ml-1 font-normal text-loss">半年内到期</span>}</div>
-                          <div className="text-[10px] text-ink-muted">{row.underlying} 现在 {row.underlyingNow.toFixed(2)} → +1 线 {row.underlyingAtPlusOne.toFixed(2)} · 行权价 {row.strike}</div>
+                          <div className="text-[10px] text-ink-muted">{row.underlying} 现在 {row.underlyingNow.toFixed(2)} → {line} 线 {row.underlyingAtPlusOne.toFixed(2)}（约 {row.upMonth}）· 行权价 {row.strike}</div>
                           {row.costPerShare !== null && <div className="text-[10px] text-ink-muted">每股成本 {row.costPerShare.toFixed(2)}</div>}
-                          {row.breakEven !== null && (
-                            <div className={`text-[10px] font-semibold ${row.upBelowCost ? 'text-loss' : 'text-ink-secondary'}`}>半年后 {row.underlying} 要到 {row.breakEven.toFixed(2)} 才回本</div>
+                          {row.cost !== null && (
+                            <div className={`text-[10px] font-semibold ${row.upBelowCost ? 'text-loss' : 'text-ink-secondary'}`} data-break-even-z={row.breakEvenZ ?? 'none'}>
+                              {row.breakEvenZ === null
+                                ? '涨到 +3 线也回不了本'
+                                : `涨到 ${row.breakEvenZ >= 0 ? '+' : '−'}${Math.abs(row.breakEvenZ).toFixed(2)} 线（${row.underlying} ${row.breakEven!.toFixed(2)}，约 ${row.breakEvenMonth}）就回本`}
+                            </div>
                           )}
                         </td>
                         <td className="py-1 pr-2"><NowVsCost value={row.value} cost={row.cost} money={money} /></td>
@@ -172,6 +188,23 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
                       <td className="py-1 pr-2"><AfterVsCost after={outlook.options.up} cost={outlook.options.cost} money={money} /></td>
                       <td className="py-1"><AfterVsCost after={outlook.options.down} cost={outlook.options.cost} money={money} /></td>
                     </tr>
+                  </tbody>
+                </table>
+                <h4 className="mt-3 text-xs font-bold text-ink-primary">四条线一起看：涨到哪条线能回本、先走</h4>
+                <table className="mt-1 w-full min-w-[34rem] text-xs tabular-nums" data-option-ladder>
+                  <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">合约</th>{OUTLOOK_RULES.zLevels.map((z) => <th key={z} className={`pr-2 font-normal ${z === targetZ ? 'text-ink-primary' : ''}`}>+{z} 线</th>)}</tr></thead>
+                  <tbody>
+                    {outlook.options.rows.map((row) => (
+                      <tr key={row.id} className="border-t border-neutral/20 align-top" data-ladder-row={row.symbol}>
+                        <td className="py-1 pr-2 font-semibold">{row.label}</td>
+                        {row.ladder.map((step) => (
+                          <td key={step.z} className={`py-1 pr-2 ${step.z === targetZ ? 'bg-neutral/10' : ''}`}>
+                            <div className="text-[10px] text-ink-muted">约 {step.month} · {row.underlying} {step.underlying.toFixed(2)}</div>
+                            <AfterVsCost after={step.value} cost={row.cost} money={money} />
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
                 {outlook.options.skipped.length > 0 && <p className="mt-1 text-[11px] text-ink-muted">缺行权价 / 到期日 / 通道、没算进去：{outlook.options.skipped.join('、')}</p>}
@@ -200,11 +233,11 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold tabular-nums text-ink-primary">{trial.symbol}</span>
                     <span className={`rounded-full px-2 py-0.5 text-[11px] font-black ${zone.pill}`}>{zone.label}</span>
-                    <span className="text-xs tabular-nums text-ink-muted">Z {trial.z.toFixed(2)} · 现价 {trial.spot.toFixed(2)} · +1 线 {trial.plusOne.toFixed(2)} · 下沿 {trial.lower.toFixed(2)}</span>
+                    <span className="text-xs tabular-nums text-ink-muted">Z {trial.z.toFixed(2)} · 现价 {trial.spot.toFixed(2)} · {line} 线 {trial.plusOne.toFixed(2)} · 下沿 {trial.lower.toFixed(2)}</span>
                   </div>
                   <p className="mt-1 text-sm font-semibold text-ink-primary">{trial.title}</p>
                   <p className="text-xs tabular-nums text-ink-secondary">
-                    {trial.fromHolding ? '按当前持仓算' : '没持有，按 10 万算'} · 涨回 +1 <span className="font-bold text-gain">{trial.upPnl > 0 ? `+${usd(trial.upPnl)}` : '已在上面'}</span> · 跌回下沿 <span className="font-bold text-loss">{trial.downPnl < 0 ? usd(trial.downPnl) : '已在下面'}</span>
+                    {trial.fromHolding ? '按当前持仓算' : '没持有，按 10 万算'} · 涨回 {line} <span className="font-bold text-gain">{trial.upPnl > 0 ? `+${usd(trial.upPnl)}` : '已在上面'}</span> · 跌回下沿 <span className="font-bold text-loss">{trial.downPnl < 0 ? usd(trial.downPnl) : '已在下面'}</span>
                   </p>
                 </li>
               );
@@ -214,7 +247,7 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
       )}
 
       <p className="mt-2 text-[11px] text-ink-muted">
-        通道 = 200 日均线 ± 1.5σ；+1 线 = 均线 + 1σ。均线和 σ 按今天不动算，杠杆 ETF 按倍数放大。期权按半年后重新定价（Black-Scholes，波动率从现在的期权价格反推、半年内不变）。只是「如果回到那里」的算术，不是预测，也不是投资建议。
+        通道 = 200 日均线 ± 1.5σ；+0.8 线 = 均线 + 0.8σ，以此类推。均线和 σ 按今天不动算，杠杆 ETF 按倍数放大。期权到那条线时重新定价（Black-Scholes，波动率从现在的期权价格反推、之后不变）；时间按距离算：从现在涨到 +1 线算半年。只是「如果回到那里」的算术，不是预测，也不是投资建议。
       </p>
     </section>
   );

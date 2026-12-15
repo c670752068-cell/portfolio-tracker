@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bsPrice, buyTrials, costVerdict, channelGeometry, impliedVol, optionOutlook, portfolioOutlook } from './futureOutlook';
+import { bsPrice, buyTrials, costVerdict, yearsToReach, channelGeometry, impliedVol, optionOutlook, portfolioOutlook } from './futureOutlook';
 import type { HoldingMetric, QuantChannelAlert } from './types';
 
 // 全部是假数据：通道 均线 100、σ 10 → 下沿 85、上沿 115、+1 线 110
@@ -121,19 +121,25 @@ describe('期权：半年后单独算', () => {
 
 describe('期权：涨回 +1 能不能回本', () => {
   const now = new Date('2026-12-14T00:00:00Z');
-  // 假数据：标的 80，+1 线 110；行权价 150 的一年期 call，现在 2 美元一股，当初按 6 美元买的
+  // 假数据：标的 80，+1 线 110；行权价 150 的一年期 call，现在 2 美元一股，当初按 3.87 美元买的
   const far = row('AAA 271217C150', 2 * 100 * 3, 2, {
     assetType: 'option', shares: 3,
     option: { underlying: 'AAA', optionType: 'call', strike: 150, expiration: '2027-12-17', contractMultiplier: 100, delta: 0.1, theta: null, gamma: null, vega: null, impliedVolatility: 0.5, underlyingPrice: 80 },
   });
   it('+1 线还没到行权价：半年后回到 +1 也回不了本，给出回本价', () => {
-    const [o] = optionOutlook({ holdings: [{ ...far, cost: 1_800, costKnown: true }], alerts: { AAA: alert(80) }, now }).rows;
+    const [o] = optionOutlook({ holdings: [{ ...far, cost: 1_160, costKnown: true }], alerts: { AAA: alert(80) }, now }).rows;
     expect(o.underlyingAtPlusOne).toBeCloseTo(110);
     expect(o.strike).toBe(150);
     expect(o.upBelowCost).toBe(true);
     expect(o.breakEven).toBeGreaterThan(110);
-    // 回本价那里，期权正好值成本
-    expect(bsPrice('call', o.breakEven!, 150, 0.51, o.vol) * 300).toBeCloseTo(1_800, -2);
+    // 回本线在 +1 上面；那条线的价格 = 均线 100 + Z × σ 10，时间按距离多算
+    expect(o.breakEvenZ).toBeGreaterThan(1);
+    expect(o.breakEven).toBeCloseTo(100 + 10 * o.breakEvenZ!, 6);
+    const years = 0.5 * (o.breakEvenZ! + 2) / 3;
+    const left = (Date.parse('2027-12-17T20:00:00Z') - now.getTime()) / (365.25 * 86_400_000) - years;
+    expect(bsPrice('call', o.breakEven!, 150, left, o.vol) * 300).toBeCloseTo(1_160, -1);
+    // 买得太贵：线再高也等不到回本
+    expect(optionOutlook({ holdings: [{ ...far, cost: 1_800, costKnown: true }], alerts: { AAA: alert(80) }, now }).rows[0]).toMatchObject({ breakEvenZ: null, upBelowCost: true });
   });
   it('成本读不到：不判断回本', () => {
     const [o] = optionOutlook({ holdings: [{ ...far, cost: 0, costKnown: false }], alerts: { AAA: alert(80) }, now }).rows;
@@ -155,5 +161,34 @@ describe('对成本：赚、只回本、还亏', () => {
     expect(f.costPrice).toBeCloseTo(120);
     expect(f.boughtHigh).toBe(true);
     expect(costVerdict(f.value + f.upPnl, f.cost!)).toBe('loss');
+  });
+});
+
+describe('切换涨回到哪条线：0.5 / 0.8 / 1 / 1.3', () => {
+  const now = new Date('2026-12-14T00:00:00Z');
+  it('时间跟着距离走：从 Z −2 涨到 +1 是半年，+0.5 早一点，+1.3 晚一点', () => {
+    expect(yearsToReach(-2, 1)).toBeCloseTo(0.5);
+    expect(yearsToReach(-2, 0.5)).toBeCloseTo(0.5 * 2.5 / 3);
+    expect(yearsToReach(-2, 1.3)).toBeCloseTo(0.5 * 3.3 / 3);
+    expect(yearsToReach(0.9, 1)).toBeCloseTo(0.5);
+    expect(yearsToReach(1.2, 1.3)).toBeCloseTo(0.5);
+    expect(yearsToReach(-0.1, 0)).toBeCloseTo(1 / 12);
+  });
+  it('期权四条线都列出来：线越高值越多；所选的线决定「涨回」那一栏', () => {
+    const premium = bsPrice('call', 80, 100, 1.0, 0.4);
+    const opt = row('AAA 271217C100', premium * 200, premium, {
+      assetType: 'option', shares: 2,
+      option: { underlying: 'AAA', optionType: 'call', strike: 100, expiration: '2027-12-14', contractMultiplier: 100, delta: 0.4, theta: null, gamma: null, vega: null, impliedVolatility: 0.4, underlyingPrice: 80 },
+    });
+    const [o] = optionOutlook({ holdings: [opt], alerts: { AAA: alert(80) }, now, targetZ: 0.5 }).rows;
+    expect(o.ladder.map((step) => step.z)).toEqual([0.5, 0.8, 1, 1.3]);
+    expect(o.ladder.map((step) => +step.underlying.toFixed(2))).toEqual([105, 108, 110, 113]);
+    expect(o.ladder[0].value).toBeLessThan(o.ladder[3].value);
+    expect(o.up).toBeCloseTo(o.ladder[0].value);
+    expect(o.upMonth).toBe('2027-05');
+    const outlook = portfolioOutlook({ holdings: [row('AAA', 10_000, 80)], alerts: { AAA: alert(80) }, totalAssets: 10_000, targetZ: 0.5 })!;
+    // 80 → 105 = +31.25%
+    expect(outlook.stocks.up).toBeCloseTo(3_125);
+    expect(buyTrials({ holdings: [], alerts: { QQQ: alert(80) }, targetZ: 0.8 })[0].title).toContain('涨回 +0.8 线');
   });
 });
