@@ -4,6 +4,7 @@ import { ShameRails } from './components/ShameRails';
 import { FedPage } from './components/FedPage';
 import { CrashMotto, CrashWatermark } from './components/CrashMotto';
 import { tqqqChannelCap } from './channelEntryGate';
+import { FutureOutlookCard } from './components/FutureOutlookCard';
 import { fedLadderNote, smartMoneyBlock } from './fedWatch';
 import { useFedWatch } from './useFedWatch';
 import { QqqSpyGapOverview } from './components/QqqSpyGap';
@@ -781,6 +782,8 @@ export default function App() {
             onOneTapRefresh={refreshEverything}
             analysisSnapshot={quantAnalysis}
           />
+          {/* 未来预期（用户 2026-12-14）：涨回 +1 / 跌回下沿时总资产多少；现在买入会赚 / 亏多少 */}
+          <FutureOutlookCard metrics={metrics} alerts={channelAlerts} displayCurrency={settings.displayCurrency} rates={rates} blocked={Boolean(fedBlock)} />
           <BehaviorMirrorCard mirror={quantAnalysis?.behavior_mirror} />
           {lastImport && <ImportResultNotice result={lastImport} onClose={() => setLastImport(null)} onUndo={undoLastImport} />}
           <div className="rounded-xl border border-neutral/40 bg-surface-raised p-3">
