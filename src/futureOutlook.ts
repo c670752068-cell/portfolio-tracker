@@ -445,3 +445,128 @@ function solveZ(gap: (z: number) => number, zNow: number): number | null {
 export function zLabel(z: number): string {
   return z === 0 ? '0' : `${z > 0 ? '+' : '−'}${Math.abs(z)}`;
 }
+
+// 期权试算（用户 2026-12-14）：还没买的期权，输入 代码 + 到期日 + 行权价（+ 权利金），
+//   算标的回到下沿 / 0 / +0.5 / +0.8 / +1 / +1.3 各条线时，这张期权值多少、跟买入价比赚亏多少，以及盈亏比。
+//   权利金不填 = 按过去一年的历史波动估一个（真实报价通常更贵，所以会标「估算」）。
+//   时间和持仓期权同一套：涨到 +1 按半年，近的线早到；跌回下沿 / 原地不动按半年；可切「极端：半年起步」。
+export interface OptionTrialRow {
+  key: string;
+  label: string;
+  z: number;
+  years: number;
+  month: string;
+  underlying: number;
+  /** 这张（几张）期权那时值多少（美元） */
+  value: number;
+  pnl: number;
+  pct: number;
+  verdict: CostVerdict;
+}
+
+export interface OptionTrial {
+  ok: true;
+  spot: number;
+  z: number;
+  zone: BuyZone;
+  years: number;
+  vol: number;
+  volSource: 'premium' | 'history';
+  /** 每股权利金 */
+  premium: number;
+  premiumEstimated: boolean;
+  contracts: number;
+  /** 买入总成本 = 权利金 × 100 × 张数 */
+  cost: number;
+  rows: OptionTrialRow[];
+  flat: OptionTrialRow;
+  target: OptionTrialRow;
+  down: OptionTrialRow;
+  /** 盈亏比 = 涨到目标线赚的 ÷ 跌回下沿亏的；涨到也不赚 / 跌了不亏时为 null */
+  ratio: number | null;
+  breakEvenZ: number | null;
+  breakEven: number | null;
+  breakEvenMonth: string | null;
+  /** 拿到到期的回本价：看涨 = 行权价 + 权利金 */
+  expiryBreakEven: number;
+}
+
+export type OptionTrialResult = OptionTrial | { ok: false; reason: string };
+
+/** 过去一年日线收盘价 → 年化历史波动 */
+export function historicalVol(closes: number[], days = 252): number | null {
+  const list = closes.filter(isPositive).slice(-(days + 1));
+  if (list.length < 30) return null;
+  const returns = list.slice(1).map((close, i) => Math.log(close / list[i]));
+  const mean = returns.reduce((a, b) => a + b, 0) / returns.length;
+  const variance = returns.reduce((a, b) => a + (b - mean) ** 2, 0) / (returns.length - 1);
+  const vol = Math.sqrt(variance * 252);
+  return vol > 0 ? vol : null;
+}
+
+export function optionTrial(input: {
+  geometry: ChannelGeometry;
+  optionType: 'call' | 'put';
+  strike: number;
+  /** YYYY-MM-DD */
+  expiry: string;
+  /** 每股权利金；不填就用历史波动估 */
+  premium?: number | null;
+  contracts?: number;
+  histVol?: number | null;
+  now?: Date;
+  timing?: OptionTiming;
+  targetZ?: number;
+}): OptionTrialResult {
+  const { geometry: g, optionType, strike } = input;
+  const now = input.now ?? new Date();
+  const horizon = OUTLOOK_RULES.optionHorizonYears;
+  const targetZ = input.targetZ ?? OUTLOOK_RULES.upZ;
+  const contracts = isPositive(input.contracts) ? input.contracts : 1;
+  const expiry = Date.parse(`${input.expiry.slice(0, 10)}T20:00:00Z`);
+  if (!isPositive(strike)) return { ok: false, reason: '行权价要大于 0' };
+  if (!Number.isFinite(expiry)) return { ok: false, reason: '到期日格式不对' };
+  const years = (expiry - now.getTime()) / (365.25 * 86_400_000);
+  if (years <= 1 / 365) return { ok: false, reason: '到期日要在今天以后' };
+  const spot = g.close;
+  let vol: number | null;
+  let premium: number;
+  let volSource: OptionTrial['volSource'];
+  if (isPositive(input.premium)) {
+    premium = input.premium;
+    vol = impliedVol(optionType, premium, spot, strike, years);
+    volSource = 'premium';
+    if (!vol) return { ok: false, reason: `权利金 $${premium} 对不上：比内在价值还低，或高得离谱` };
+  } else {
+    vol = isPositive(input.histVol) ? input.histVol : null;
+    if (!vol) return { ok: false, reason: '没有权利金，也算不出历史波动' };
+    premium = bsPrice(optionType, spot, strike, years, vol);
+    volSource = 'history';
+  }
+  const sigmaVol = vol;
+  const unit = 100 * contracts;
+  const cost = premium * unit;
+  const make = (key: string, label: string, z: number, underlying: number, after: number): OptionTrialRow => {
+    const value = bsPrice(optionType, Math.max(0.01, underlying), strike, Math.max(0, years - after), sigmaVol) * unit;
+    const pnl = value - cost;
+    return { key, label, z, years: after, month: monthAfter(now, after), underlying, value, pnl, pct: cost > 0 ? pnl / cost * 100 : 0, verdict: costVerdict(value, cost) };
+  };
+  const atZ = (z: number) => make(`z${z}`, `${zLabel(z)} 线`, z, g.mid + z * g.sigma, yearsToReach(g.z, z, horizon, input.timing));
+  // 已经跌破下沿：「跌回下沿」其实是涨，坏情况改成再跌 1σ
+  const down = g.close > g.lower
+    ? make('down', '跌回下沿', -1.5, g.lower, horizon)
+    : make('down', '再跌 1σ', g.z - 1, Math.max(0.01, spot - g.sigma), horizon);
+  const flat = make('flat', '半年后不动', g.z, spot, horizon);
+  const lines = OUTLOOK_RULES.zLevels.map(atZ);
+  const target = lines.find((row) => row.z === targetZ) ?? atZ(targetZ);
+  const ratio = target.pnl > 0 && down.pnl < 0 ? target.pnl / -down.pnl : null;
+  const breakEvenZ = solveZ((z) => atZ(z).value - cost, g.z);
+  const breakEvenAt = breakEvenZ === null ? null : atZ(breakEvenZ);
+  const zone: BuyZone = g.z >= OUTLOOK_RULES.topZ ? 'top' : g.z <= -1.5 ? 'bottom' : 'middle';
+  return {
+    ok: true, spot, z: g.z, zone, years, vol, volSource, premium, premiumEstimated: volSource === 'history', contracts, cost,
+    rows: [down, flat, ...lines], flat, target, down, ratio,
+    breakEvenZ, breakEven: breakEvenAt?.underlying ?? null, breakEvenMonth: breakEvenAt?.month ?? null,
+    expiryBreakEven: optionType === 'call' ? strike + premium : strike - premium,
+  };
+}

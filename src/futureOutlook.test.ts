@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bsPrice, buyTrials, costVerdict, yearsToReach, channelGeometry, impliedVol, optionOutlook, portfolioOutlook } from './futureOutlook';
+import { bsPrice, buyTrials, costVerdict, yearsToReach, channelGeometry, historicalVol, impliedVol, optionOutlook, optionTrial, portfolioOutlook, type OptionTrial } from './futureOutlook';
 import type { HoldingMetric, QuantChannelAlert } from './types';
 
 // 全部是假数据：通道 均线 100、σ 10 → 下沿 85、上沿 115、+1 线 110
@@ -213,5 +213,61 @@ describe('期权极端情况：哪条线都要半年起步', () => {
     const slow = optionOutlook({ holdings: [opt], alerts: { AAA: alert(80) }, now, targetZ: 0, timing: 'slow' }).rows[0];
     expect(slow.up).toBeLessThan(normal.up);
     expect(slow.upMonth).toBe('2027-06');
+  });
+});
+
+describe('期权试算（还没买的）', () => {
+  // 假数据：标的 80（Z −2），一年期 100C
+  const now = new Date('2026-12-14T00:00:00Z');
+  const g = channelGeometry(alert(80))!;
+  const years = (Date.parse('2027-12-14T20:00:00Z') - now.getTime()) / (365.25 * 86_400_000);
+  const premium = bsPrice('call', 80, 100, years, 0.4);
+  const ok = (result: ReturnType<typeof optionTrial>) => { expect(result.ok).toBe(true); return result as OptionTrial; };
+
+  it('填了权利金：反推波动率，按各条线算期权值多少、赚亏和盈亏比', () => {
+    const t = ok(optionTrial({ geometry: g, optionType: 'call', strike: 100, expiry: '2027-12-14', premium, contracts: 2, now }));
+    expect(t.vol).toBeCloseTo(0.4, 3);
+    expect(t.cost).toBeCloseTo(premium * 200);
+    expect(t.premiumEstimated).toBe(false);
+    expect(t.zone).toBe('bottom');
+    // 涨回 +1 = 110，半年；已在下沿下面 → 坏情况再跌 1σ = 70，半年
+    expect(t.target.underlying).toBeCloseTo(110);
+    expect(t.target.years).toBeCloseTo(0.5);
+    expect(t.target.value).toBeCloseTo(bsPrice('call', 110, 100, years - 0.5, t.vol) * 200, 0);
+    expect(t.down.underlying).toBeCloseTo(70);
+    expect(t.down.pnl).toBeLessThan(0);
+    expect(t.ratio).toBeCloseTo(t.target.pnl / -t.down.pnl);
+    expect(t.rows.map((r) => r.key)).toEqual(['down', 'flat', 'z0', 'z0.5', 'z0.8', 'z1', 'z1.3']);
+    expect(t.expiryBreakEven).toBeCloseTo(100 + premium);
+  });
+  it('已经跌破下沿：坏情况改成再跌 1σ（不是「跌回下沿」）', () => {
+    const t = ok(optionTrial({ geometry: g, optionType: 'call', strike: 100, expiry: '2027-12-14', premium, now }));
+    // 标的 80 在下沿 85 下面 → 再跌 1σ = 70
+    expect(t.down.label).toBe('再跌 1σ');
+    expect(t.down.underlying).toBeCloseTo(70);
+    const above = ok(optionTrial({ geometry: channelGeometry(alert(95))!, optionType: 'call', strike: 100, expiry: '2027-12-14', histVol: 0.4, now }));
+    expect(above.down.label).toBe('跌回下沿');
+    expect(above.down.underlying).toBeCloseTo(85);
+  });
+  it('回本线：到那条线时期权值刚好等于成本', () => {
+    const t = ok(optionTrial({ geometry: g, optionType: 'call', strike: 100, expiry: '2027-12-14', premium, now }));
+    expect(t.breakEvenZ).not.toBeNull();
+    const at = ok(optionTrial({ geometry: g, optionType: 'call', strike: 100, expiry: '2027-12-14', premium, now, targetZ: t.breakEvenZ! }));
+    expect(at.target.value).toBeCloseTo(t.cost, 0);
+  });
+  it('没填权利金：用历史波动估，标成估算', () => {
+    const t = ok(optionTrial({ geometry: g, optionType: 'call', strike: 100, expiry: '2027-12-14', histVol: 0.4, now }));
+    expect(t.premiumEstimated).toBe(true);
+    expect(t.premium).toBeCloseTo(premium);
+  });
+  it('输错了给原因', () => {
+    expect(optionTrial({ geometry: g, optionType: 'call', strike: 100, expiry: '2026-01-01', premium: 5, now }).ok).toBe(false);
+    expect(optionTrial({ geometry: g, optionType: 'call', strike: 50, expiry: '2027-12-14', premium: 10, now }).ok).toBe(false);
+    expect(optionTrial({ geometry: g, optionType: 'call', strike: 100, expiry: '2027-12-14', now }).ok).toBe(false);
+  });
+  it('历史波动：每天 ±1% 来回 ≈ 年化 16%', () => {
+    const closes = Array.from({ length: 253 }, (_, i) => (i % 2 ? 101 : 100));
+    expect(historicalVol(closes)).toBeCloseTo(Math.log(1.01) * Math.sqrt(252), 2);
+    expect(historicalVol([1, 2, 3])).toBeNull();
   });
 });
