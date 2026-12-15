@@ -4,13 +4,21 @@
 //   2. 买入试算：现在买，之后涨回 +1 能赚多少、跌回下沿会亏多少。
 //      按这只的当前持仓金额算；没持有就按 10 万美金算。通道上方（Z ≥ +1）买 = 手欠，标红。
 // 通道 = 200 日均线 ± 1.5σ（deploy/ma-slope-query.mjs），所以 均线 = (上沿 + 下沿) / 2，σ = (上沿 − 下沿) / 3。
-// 只是假设：均线和 σ 按今天不动算，真实走势会变；期权按 Delta / Gamma 估，不算时间损耗。
+// 期权（用户 2026-12-14）：单独列。按「半年后」算——半年后标的到了 +1 线 / 下沿 / 原地不动，期权值多少。
+//   用 Black-Scholes 重新定价：波动率从现在的期权价格反推（反推不出来用券商给的 IV），利率 4%，
+//   剩余时间 = 到期日 − 半年；不到半年就到期的，按到期那天的内在价值算。时间损耗就在这里面，不是拍的平均值。
+// 只是假设：均线和 σ 按今天不动算，真实走势会变；波动率按现在不变算。
+import { leverageFactorForSymbol, leverageUnderlyingForSymbol } from './leverageMap';
 import { listScenarioFamilies, scenarioFamilyFor, simulateScenario } from './scenario';
 import type { HoldingMetric, QuantChannelAlert } from './types';
 
 export const OUTLOOK_RULES = {
   /** 涨回到哪：Z = +1 */
   upZ: 1,
+  /** 期权按多久以后算（年） */
+  optionHorizonYears: 0.5,
+  /** 无风险利率 */
+  riskFree: 0.04,
   /** 没持有时按多少钱算买入（美元） */
   defaultAmount: 100_000,
   /** Z ≥ 这个 = 通道上方，买入算手欠 */
@@ -56,14 +64,74 @@ export interface OutlookFamily {
   upPnl: number;
   /** 跌回下沿：已经在下沿下面的按不变算 */
   downPnl: number;
+  /** 买入成本合计；有一笔读不到成本就是 null */
+  cost: number | null;
+  /** 正股自己的平均成本价（只有直接持有这只时才有） */
+  costPrice: number | null;
+  /** 成本价比 +1 线还高：涨回 +1 也是亏 */
+  boughtHigh: boolean;
+}
+
+/** 对成本：赚 / 只回本（±3% 以内）/ 还亏 */
+export type CostVerdict = 'gain' | 'even' | 'loss';
+export const EVEN_BAND_PCT = 3;
+export function costVerdict(valueAfter: number, cost: number): CostVerdict {
+  const pct = (valueAfter / cost - 1) * 100;
+  return pct > EVEN_BAND_PCT ? 'gain' : pct < -EVEN_BAND_PCT ? 'loss' : 'even';
 }
 
 export interface OutlookCase { pnl: number; total: number; pct: number }
 
+export interface OptionOutlookRow {
+  id: string;
+  symbol: string;
+  family: string;
+  label: string;
+  value: number;
+  /** 半年后标的不动：期权值多少 */
+  flat: number;
+  /** 半年后标的到 +1 线（已在上面按不动） */
+  up: number;
+  /** 半年后标的到下沿（已在下面按不动） */
+  down: number;
+  /** 半年后时还剩多少天到期；0 = 半年内就到期 */
+  daysLeftAfter: number;
+  vol: number;
+  optionType: 'call' | 'put';
+  strike: number;
+  /** 期权标的（TQQQ 期权就是 TQQQ）现在的价格、+1 线时的价格 */
+  underlying: string;
+  underlyingNow: number;
+  underlyingAtPlusOne: number;
+  /** 买入成本；读不到为 null */
+  cost: number | null;
+  /** 半年后标的要到多少才回本（期权值 = 成本）；10 倍内到不了为 null */
+  breakEven: number | null;
+  /** 半年后涨回 +1，期权还是低于买入成本 */
+  upBelowCost: boolean;
+  /** 每股成本（期权权利金） */
+  costPerShare: number | null;
+}
+
+export interface OptionOutlook {
+  rows: OptionOutlookRow[];
+  /** 读得到成本的期权的成本合计；全都读不到为 null */
+  cost: number | null;
+  value: number;
+  flat: number;
+  up: number;
+  down: number;
+  /** 缺行权价 / 到期日 / 通道，算不了 */
+  skipped: string[];
+}
+
 export interface PortfolioOutlook {
   totalAssets: number;
+  /** 正股 + ETF（期权在 options 里单独算，半年后） */
   up: OutlookCase;
   down: OutlookCase;
+  stocks: { up: number; down: number };
+  options: OptionOutlook;
   families: OutlookFamily[];
   /** 读不到通道的持仓（现金类、港股等），按不变算 */
   missing: string[];
@@ -75,8 +143,10 @@ export function portfolioOutlook(input: {
   holdings: HoldingMetric[];
   alerts: Record<string, QuantChannelAlert> | null | undefined;
   totalAssets: number;
+  now?: Date;
 }): PortfolioOutlook | null {
-  const { holdings, alerts, totalAssets } = input;
+  const { alerts, totalAssets } = input;
+  const holdings = input.holdings.filter((metric) => metric.holding.assetType !== 'option');
   if (!alerts || !Number.isFinite(totalAssets) || totalAssets <= 0) return null;
   const families: OutlookFamily[] = [];
   const missing: string[] = [];
@@ -91,6 +161,11 @@ export function portfolioOutlook(input: {
       continue;
     }
     const spot = spots.get(family) ?? geometry.close;
+    const members = holdings.filter((metric) => scenarioFamilyFor(metric.holding) === family);
+    const cost = members.every((metric) => metric.costKnown && metric.cost > 0) ? members.reduce((sum, metric) => sum + metric.cost, 0) : null;
+    const plain = members.filter((metric) => metric.holding.symbol.trim().toUpperCase() === family && metric.holding.assetType !== 'leveraged_etf');
+    const plainShares = plain.reduce((sum, metric) => sum + metric.holding.shares, 0);
+    const costPrice = plain.length && plain.every((metric) => metric.costKnown) && plainShares > 0 ? plain.reduce((sum, metric) => sum + metric.cost, 0) / plainShares : null;
     const run = (target: number) => {
       if (target === spot) return 0;
       const result = simulateScenario({ family, holdings, spot, targetPrice: target, days: 0, totalAssets });
@@ -101,14 +176,125 @@ export function portfolioOutlook(input: {
       symbol: family, z: geometry.z, spot, plusOne: geometry.plusOne, lower: geometry.lower, value,
       upPnl: run(Math.max(spot, geometry.plusOne)),
       downPnl: run(Math.min(spot, geometry.lower)),
+      cost,
+      costPrice,
+      boughtHigh: costPrice !== null && costPrice > geometry.plusOne,
     });
   }
-  if (!families.length) return null;
+  const options = optionOutlook({ holdings: input.holdings, alerts, now: input.now });
+  if (!families.length && !options.rows.length) return null;
   const upPnl = families.reduce((sum, row) => sum + row.upPnl, 0);
   const downPnl = families.reduce((sum, row) => sum + row.downPnl, 0);
   const outcome = (pnl: number): OutlookCase => ({ pnl, total: totalAssets + pnl, pct: pnl / totalAssets * 100 });
   families.sort((a, b) => Math.abs(b.upPnl) + Math.abs(b.downPnl) - Math.abs(a.upPnl) - Math.abs(a.downPnl));
-  return { totalAssets, up: outcome(upPnl), down: outcome(downPnl), families, missing, excluded: [...excluded] };
+  return {
+    totalAssets,
+    up: outcome(upPnl + options.up - options.value),
+    down: outcome(downPnl + options.down - options.value),
+    stocks: { up: upPnl, down: downPnl },
+    options,
+    families, missing, excluded: [...excluded],
+  };
+}
+
+// ── 期权：半年后重新定价 ──
+function normCdf(x: number): number {
+  // Abramowitz–Stegun 7.1.26
+  const t = 1 / (1 + 0.3275911 * Math.abs(x) / Math.SQRT2);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x / 2);
+  return x >= 0 ? (1 + y) / 2 : (1 - y) / 2;
+}
+
+/** Black-Scholes 每股价格；T ≤ 0 = 到期，取内在价值 */
+export function bsPrice(type: 'call' | 'put', spot: number, strike: number, years: number, vol: number, rate: number = OUTLOOK_RULES.riskFree): number {
+  if (years <= 0 || vol <= 0) return Math.max(0, type === 'call' ? spot - strike : strike - spot);
+  const sd = vol * Math.sqrt(years);
+  const d1 = (Math.log(spot / strike) + (rate + vol * vol / 2) * years) / sd;
+  const d2 = d1 - sd;
+  const disc = strike * Math.exp(-rate * years);
+  return type === 'call' ? spot * normCdf(d1) - disc * normCdf(d2) : disc * normCdf(-d2) - spot * normCdf(-d1);
+}
+
+/** 从期权价格反推波动率（二分）；反推不出来返回 null */
+export function impliedVol(type: 'call' | 'put', price: number, spot: number, strike: number, years: number, rate: number = OUTLOOK_RULES.riskFree): number | null {
+  if (!(price > 0) || !(years > 0)) return null;
+  let lo = 0.01;
+  let hi = 5;
+  if (price < bsPrice(type, spot, strike, years, lo, rate) - 1e-6 || price > bsPrice(type, spot, strike, years, hi, rate)) return null;
+  for (let i = 0; i < 80; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (bsPrice(type, spot, strike, years, mid, rate) > price) hi = mid; else lo = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+export function optionOutlook(input: {
+  holdings: HoldingMetric[];
+  alerts: Record<string, QuantChannelAlert> | null | undefined;
+  now?: Date;
+  horizonYears?: number;
+}): OptionOutlook {
+  const now = input.now ?? new Date();
+  const horizon = input.horizonYears ?? OUTLOOK_RULES.optionHorizonYears;
+  const rows: OptionOutlookRow[] = [];
+  const skipped: string[] = [];
+  for (const metric of input.holdings) {
+    const holding = metric.holding;
+    const option = holding.option;
+    if (holding.assetType !== 'option') continue;
+    const value = Number.isFinite(metric.marketValue) ? metric.marketValue : 0;
+    const family = scenarioFamilyFor(holding);
+    const geometry = channelGeometry(input.alerts?.[family]);
+    const expiry = option?.expiration ? Date.parse(`${option.expiration.slice(0, 10)}T20:00:00Z`) : NaN;
+    const strike = option?.strike;
+    const contracts = holding.shares;
+    const multiplier = option?.contractMultiplier || 100;
+    if (!option || !geometry || !isPositive(strike) || !Number.isFinite(expiry) || !(contracts > 0) || !(value > 0)) {
+      skipped.push(holding.symbol);
+      continue;
+    }
+    const years = Math.max(0, (expiry - now.getTime()) / (365.25 * 86_400_000));
+    const optionUnderlying = (option.underlying || holding.symbol).trim().toUpperCase();
+    // 杠杆 ETF 的期权（NVDL 期权 → 通道看 NVDA）：标的按倍数跟着走
+    const leveraged = leverageUnderlyingForSymbol(optionUnderlying) === family;
+    const factor = leveraged ? leverageFactorForSymbol(optionUnderlying) : 1;
+    const familySpot = geometry.close;
+    const spot = isPositive(option.underlyingPrice) ? option.underlyingPrice : leveraged ? null : familySpot;
+    if (!spot) { skipped.push(holding.symbol); continue; }
+    const premium = value / (contracts * multiplier);
+    const vol = impliedVol(option.optionType, premium, spot, strike, years) ?? (isPositive(option.impliedVolatility) ? option.impliedVolatility : null);
+    if (!vol) { skipped.push(holding.symbol); continue; }
+    const left = Math.max(0, years - horizon);
+    const underlyingAt = (familyTarget: number) => Math.max(0.01, spot * (1 + factor * (familyTarget / familySpot - 1)));
+    const valueAtUnderlying = (underlying: number) => bsPrice(option.optionType, underlying, strike, left, vol) * contracts * multiplier;
+    const priceAt = (familyTarget: number) => valueAtUnderlying(underlyingAt(familyTarget));
+    const cost = metric.costKnown && metric.cost > 0 ? metric.cost : null;
+    const up = priceAt(Math.max(familySpot, geometry.plusOne));
+    rows.push({
+      id: holding.id,
+      symbol: holding.symbol,
+      family,
+      label: `${optionUnderlying} ${option.expiration!.slice(0, 7)} ${strike}${option.optionType === 'call' ? 'C' : 'P'}`,
+      value,
+      flat: priceAt(familySpot),
+      up,
+      down: priceAt(Math.min(familySpot, geometry.lower)),
+      daysLeftAfter: Math.round(left * 365.25),
+      vol,
+      optionType: option.optionType,
+      strike,
+      underlying: optionUnderlying,
+      underlyingNow: spot,
+      underlyingAtPlusOne: underlyingAt(Math.max(familySpot, geometry.plusOne)),
+      cost,
+      breakEven: cost === null ? null : solveUnderlying(valueAtUnderlying, cost, spot, option.optionType),
+      upBelowCost: cost !== null && up < cost,
+      costPerShare: cost === null ? null : cost / (contracts * multiplier),
+    });
+  }
+  const sum = (key: 'value' | 'flat' | 'up' | 'down') => rows.reduce((total, row) => total + row[key], 0);
+  const cost = rows.length && rows.every((row) => row.cost !== null) ? rows.reduce((total, row) => total + row.cost!, 0) : null;
+  return { rows, cost, value: sum('value'), flat: sum('flat'), up: sum('up'), down: sum('down'), skipped };
 }
 
 export type BuyZone = 'top' | 'middle' | 'bottom';
@@ -181,4 +367,17 @@ export function buyTrials(input: {
 
 function isPositive(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/** 半年后标的价格要到多少，期权才值 target（call 往上找、put 往下找）；找不到返回 null */
+function solveUnderlying(valueAt: (underlying: number) => number, target: number, spot: number, type: 'call' | 'put'): number | null {
+  let lo = type === 'call' ? spot * 0.01 : spot * 0.01;
+  let hi = spot * 10;
+  const f = (x: number) => (type === 'call' ? valueAt(x) - target : target - valueAt(x));
+  if (f(hi) < 0 || f(lo) > 0) return null;
+  for (let i = 0; i < 80; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (f(mid) >= 0) hi = mid; else lo = mid;
+  }
+  return (lo + hi) / 2;
 }

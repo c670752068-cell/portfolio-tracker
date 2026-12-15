@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buyTrials, channelGeometry, portfolioOutlook } from './futureOutlook';
+import { bsPrice, buyTrials, costVerdict, channelGeometry, impliedVol, optionOutlook, portfolioOutlook } from './futureOutlook';
 import type { HoldingMetric, QuantChannelAlert } from './types';
 
 // 全部是假数据：通道 均线 100、σ 10 → 下沿 85、上沿 115、+1 线 110
@@ -73,5 +73,87 @@ describe('买入试算', () => {
     expect(rows[0].title).toContain('可以按阶梯买');
     const blocked = buyTrials({ holdings: [row('AAA', 5_000, 80)], alerts: { AAA: alert(80) }, blocked: true });
     expect(blocked[0].title).toContain('债券报警先别买');
+  });
+});
+
+describe('期权：半年后单独算', () => {
+  const now = new Date('2026-12-14T00:00:00Z');
+  // 假数据：标的 80，行权价 100 的一年期 call，波动率 40%
+  const premium = bsPrice('call', 80, 100, 1.0, 0.4);
+  const call = (expiration = '2027-12-14') => row('AAA 271217C100', premium * 100 * 2, premium, {
+    assetType: 'option', shares: 2,
+    option: { underlying: 'AAA', optionType: 'call', strike: 100, expiration, contractMultiplier: 100, delta: 0.4, theta: null, gamma: null, vega: null, impliedVolatility: 0.55, underlyingPrice: 80 },
+  });
+
+  it('反推波动率：从期权价格回到 40%', () => {
+    expect(impliedVol('call', premium, 80, 100, 1.0)).toBeCloseTo(0.4, 3);
+  });
+
+  it('半年后：不动会折损，涨回 +1 赚，跌回下沿亏得更多', () => {
+    const out = optionOutlook({ holdings: [call()], alerts: { AAA: alert(80) }, now });
+    const [o] = out.rows;
+    expect(o.vol).toBeCloseTo(0.4, 2);
+    expect(o.daysLeftAfter).toBeGreaterThan(170);
+    // 半年后原地不动 = 只剩时间价值的一部分
+    expect(o.flat).toBeLessThan(o.value * 0.75);
+    expect(o.flat).toBeCloseTo(bsPrice('call', 80, 100, 0.5, 0.4) * 200, -1);
+    // 80 → 110
+    expect(o.up).toBeCloseTo(bsPrice('call', 110, 100, 0.5, 0.4) * 200, -1);
+    expect(o.up).toBeGreaterThan(o.value * 2);
+    // 已经在下沿下面：按不动算
+    expect(o.down).toBeCloseTo(o.flat, 6);
+  });
+
+  it('半年内到期：按到期内在价值算；缺通道的单独列出来', () => {
+    const out = optionOutlook({ holdings: [call('2027-03-19'), row('BBB 270619C10', 500, 5, { assetType: 'option', shares: 1, option: { underlying: 'BBB', optionType: 'call', strike: 10, expiration: '2027-06-19', contractMultiplier: 100, delta: null, theta: null, gamma: null, vega: null, impliedVolatility: 0.5, underlyingPrice: 12 } })], alerts: { AAA: alert(80) }, now });
+    expect(out.rows[0]).toMatchObject({ daysLeftAfter: 0, flat: 0, up: 2_000 });
+    expect(out.skipped).toEqual(['BBB 270619C10']);
+  });
+
+  it('总资产里：正股和期权分开记，期权按半年后算', () => {
+    const outlook = portfolioOutlook({ holdings: [row('AAA', 10_000, 80), call()], alerts: { AAA: alert(80) }, totalAssets: 20_000, now })!;
+    expect(outlook.stocks.up).toBeCloseTo(3_750);
+    expect(outlook.options.rows).toHaveLength(1);
+    expect(outlook.up.pnl).toBeCloseTo(3_750 + outlook.options.up - outlook.options.value);
+    expect(outlook.families.map((f) => f.symbol)).toEqual(['AAA']);
+  });
+});
+
+describe('期权：涨回 +1 能不能回本', () => {
+  const now = new Date('2026-12-14T00:00:00Z');
+  // 假数据：标的 80，+1 线 110；行权价 150 的一年期 call，现在 2 美元一股，当初按 6 美元买的
+  const far = row('AAA 271217C150', 2 * 100 * 3, 2, {
+    assetType: 'option', shares: 3,
+    option: { underlying: 'AAA', optionType: 'call', strike: 150, expiration: '2027-12-17', contractMultiplier: 100, delta: 0.1, theta: null, gamma: null, vega: null, impliedVolatility: 0.5, underlyingPrice: 80 },
+  });
+  it('+1 线还没到行权价：半年后回到 +1 也回不了本，给出回本价', () => {
+    const [o] = optionOutlook({ holdings: [{ ...far, cost: 1_800, costKnown: true }], alerts: { AAA: alert(80) }, now }).rows;
+    expect(o.underlyingAtPlusOne).toBeCloseTo(110);
+    expect(o.strike).toBe(150);
+    expect(o.upBelowCost).toBe(true);
+    expect(o.breakEven).toBeGreaterThan(110);
+    // 回本价那里，期权正好值成本
+    expect(bsPrice('call', o.breakEven!, 150, 0.51, o.vol) * 300).toBeCloseTo(1_800, -2);
+  });
+  it('成本读不到：不判断回本', () => {
+    const [o] = optionOutlook({ holdings: [{ ...far, cost: 0, costKnown: false }], alerts: { AAA: alert(80) }, now }).rows;
+    expect(o).toMatchObject({ cost: null, breakEven: null, upBelowCost: false });
+  });
+});
+
+describe('对成本：赚、只回本、还亏', () => {
+  it('±3% 以内算只回本', () => {
+    expect(costVerdict(110, 100)).toBe('gain');
+    expect(costVerdict(102, 100)).toBe('even');
+    expect(costVerdict(90, 100)).toBe('loss');
+  });
+  it('成本价比 +1 线还高 = 买贵了，涨回 +1 也是亏', () => {
+    // 假数据：成本 120 一股，现在 80，+1 线 110
+    const holding = { ...row('AAA', 8_000, 80), cost: 12_000, costKnown: true };
+    const outlook = portfolioOutlook({ holdings: [holding], alerts: { AAA: alert(80) }, totalAssets: 8_000 })!;
+    const [f] = outlook.families;
+    expect(f.costPrice).toBeCloseTo(120);
+    expect(f.boughtHigh).toBe(true);
+    expect(costVerdict(f.value + f.upPnl, f.cost!)).toBe('loss');
   });
 });

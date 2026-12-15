@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
-import { buyTrials, OUTLOOK_RULES, portfolioOutlook, type BuyZone, type OutlookCase } from '../futureOutlook';
+import { buyTrials, costVerdict, OUTLOOK_RULES, portfolioOutlook, type BuyZone, type CostVerdict, type OutlookCase } from '../futureOutlook';
 import type { DisplayCurrency, ExchangeRates, PortfolioMetrics, QuantChannelAlert } from '../types';
 
 interface Props {
@@ -21,7 +21,7 @@ const ZONE: Record<BuyZone, { label: string; pill: string; row: string }> = {
 const signedPct = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)}%`;
 const usd = (value: number) => `${value < 0 ? '-' : ''}$${Math.round(Math.abs(value)).toLocaleString('en-US')}`;
 
-function CaseTile({ label, hint, item, tone, money }: { label: string; hint: string; item: OutlookCase; tone: 'gain' | 'loss'; money: (value: number) => string }) {
+function CaseTile({ label, hint, item, tone, money, split }: { label: string; hint: string; item: OutlookCase; tone: 'gain' | 'loss'; money: (value: number) => string; split?: string }) {
   return (
     <div className={`rounded-xl border border-neutral/40 border-l-4 ${tone === 'gain' ? 'border-l-gain' : 'border-l-loss'} p-3`}>
       <div className="text-xs text-ink-secondary">{label}</div>
@@ -29,7 +29,43 @@ function CaseTile({ label, hint, item, tone, money }: { label: string; hint: str
       <div className={`text-sm font-bold tabular-nums ${item.pnl > 0 ? 'text-gain' : item.pnl < 0 ? 'text-loss' : 'text-ink-secondary'}`}>
         {item.pnl > 0 ? '+' : ''}{money(item.pnl)}（{signedPct(item.pct)}）
       </div>
+      {split && <div className="mt-0.5 text-xs tabular-nums text-ink-secondary">{split}</div>}
       <div className="mt-1 text-[11px] text-ink-muted">{hint}</div>
+    </div>
+  );
+}
+
+const VERDICT: Record<CostVerdict, { text: string; cls: string }> = {
+  gain: { text: '赚', cls: 'bg-gain text-white' },
+  even: { text: '只回本', cls: 'bg-trim text-white' },
+  loss: { text: '还亏', cls: 'bg-loss text-white' },
+};
+
+/** 成本 → 现在：现在是浮盈还是浮亏 */
+function NowVsCost({ value, cost, money }: { value: number; cost: number | null; money: (value: number) => string }) {
+  if (cost === null) return <div><div>现在 {money(value)}</div><div className="text-[10px] text-ink-muted">成本读不到</div></div>;
+  const diff = value - cost;
+  return (
+    <div>
+      <div className="text-ink-muted">成本 {money(cost)}</div>
+      <div>现在 {money(value)}</div>
+      <div className={`font-semibold ${diff >= 0 ? 'text-gain' : 'text-loss'}`}>{diff >= 0 ? '浮盈 +' : '浮亏 '}{money(diff)}（{signedPct(diff / cost * 100)}）</div>
+    </div>
+  );
+}
+
+/** 到了那个位置：值多少，跟成本比赚 / 只回本 / 还亏 */
+function AfterVsCost({ after, cost, money }: { after: number; cost: number | null; money: (value: number) => string }) {
+  if (cost === null) return <div>{money(after)}</div>;
+  const verdict = VERDICT[costVerdict(after, cost)];
+  const diff = after - cost;
+  return (
+    <div>
+      <div>{money(after)}</div>
+      <div className="mt-0.5 flex flex-wrap items-center gap-1">
+        <span className={`rounded px-1 text-[10px] font-black ${verdict.cls}`}>{verdict.text}</span>
+        <span className={`text-[10px] font-semibold ${diff >= 0 ? 'text-gain' : 'text-loss'}`}>{diff >= 0 ? '+' : ''}{money(diff)}（{signedPct(diff / cost * 100)}）</span>
+      </div>
     </div>
   );
 }
@@ -52,8 +88,96 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
 
       {outlook && (
         <div className="mt-2 grid gap-2 sm:grid-cols-2" data-outlook-cases>
-          <CaseTile label="涨回 +1 线时，总资产" hint="没到 +1 线的持仓都涨回各自通道的 +1 线" item={outlook.up} tone="gain" money={money} />
-          <CaseTile label="跌回通道下沿时，总资产" hint="还在下沿上面的持仓都跌回各自通道的下沿" item={outlook.down} tone="loss" money={money} />
+          <CaseTile label="涨回 +1 线时，总资产" hint="没到 +1 线的持仓都涨回各自通道的 +1 线" item={outlook.up} tone="gain" money={money}
+            split={outlook.options.rows.length ? `正股 ${signedMoney(outlook.stocks.up)} · 期权（半年后）${signedMoney(outlook.options.up - outlook.options.value)}` : undefined} />
+          <CaseTile label="跌回通道下沿时，总资产" hint="还在下沿上面的持仓都跌回各自通道的下沿" item={outlook.down} tone="loss" money={money}
+            split={outlook.options.rows.length ? `正股 ${signedMoney(outlook.stocks.down)} · 期权（半年后）${signedMoney(outlook.options.down - outlook.options.value)}` : undefined} />
+        </div>
+      )}
+
+      {outlook && (
+        <div className={`mt-3 grid gap-2 ${outlook.options.rows.length ? 'lg:grid-cols-2' : ''}`}>
+          <div className="rounded-xl border border-neutral/40 p-3" data-outlook-stocks>
+            <h3 className="text-sm font-bold text-ink-primary">正股 / ETF · 跟成本比</h3>
+            <p className="text-[11px] text-ink-muted">涨回去不一定赚：买贵了、买多了，涨回 +1 可能只是回本，甚至还亏</p>
+            <div className="mt-1 overflow-x-auto">
+              <table className="w-full min-w-[34rem] text-xs tabular-nums">
+                <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">代码</th><th className="pr-2 font-normal">成本 → 现在</th><th className="pr-2 font-normal">涨回 +1</th><th className="font-normal">跌回下沿</th></tr></thead>
+                <tbody>
+                  {outlook.families.map((row) => (
+                    <tr key={row.symbol} className="border-t border-neutral/20 align-top" data-stock-row={row.symbol}>
+                      <td className="py-1 pr-2">
+                        <div className="font-semibold">{row.symbol} <span className="font-normal text-ink-muted">Z {row.z.toFixed(2)}</span></div>
+                        {row.costPrice !== null && (
+                          <div className="text-[10px] text-ink-muted">成本价 {row.costPrice.toFixed(2)} · +1 线 {row.plusOne.toFixed(2)}</div>
+                        )}
+                        {row.boughtHigh && <span className="mt-0.5 inline-block rounded bg-loss px-1.5 text-[10px] font-black text-white" data-bought-high>买贵了：成本价比 +1 线还高</span>}
+                      </td>
+                      <td className="py-1 pr-2"><NowVsCost value={row.value} cost={row.cost} money={money} /></td>
+                      <td className="py-1 pr-2"><AfterVsCost after={row.value + row.upPnl} cost={row.cost} money={money} /></td>
+                      <td className="py-1"><AfterVsCost after={row.value + row.downPnl} cost={row.cost} money={money} /></td>
+                    </tr>
+                  ))}
+                  {(() => {
+                    const value = outlook.families.reduce((sum, row) => sum + row.value, 0);
+                    const cost = outlook.families.every((row) => row.cost !== null) ? outlook.families.reduce((sum, row) => sum + row.cost!, 0) : null;
+                    return (
+                      <tr className="border-t border-neutral/40 align-top font-bold">
+                        <td className="py-1 pr-2">合计</td>
+                        <td className="py-1 pr-2"><NowVsCost value={value} cost={cost} money={money} /></td>
+                        <td className="py-1 pr-2"><AfterVsCost after={value + outlook.stocks.up} cost={cost} money={money} /></td>
+                        <td className="py-1"><AfterVsCost after={value + outlook.stocks.down} cost={cost} money={money} /></td>
+                      </tr>
+                    );
+                  })()}
+                </tbody>
+              </table>
+              {outlook.missing.length > 0 && <p className="mt-1 text-[11px] text-ink-muted">没有通道数据、按不变算：{outlook.missing.join('、')}</p>}
+            </div>
+          </div>
+          {outlook.options.rows.length > 0 && (
+            <div className="rounded-xl border border-neutral/40 p-3" data-outlook-options>
+              <h3 className="text-sm font-bold text-ink-primary">期权 · 半年后 · 跟成本比</h3>
+              <p className="text-[11px] text-ink-muted">半年后标的到了那个位置，期权还值多少（已经扣掉半年的时间损耗），再跟当初买的钱比</p>
+              {outlook.options.rows.some((row) => row.upBelowCost) && (
+                <div className="mt-2 rounded-lg border border-loss/40 bg-loss/10 p-2 text-xs leading-relaxed text-ink-primary" data-option-cost-warning>
+                  <strong className="text-loss">⚠️ 要买期权，先回来看这里：</strong>
+                  半年后就算正股涨回 +1 线，标「还亏」的期权扣掉时间损耗后还是回不到买入价。正股回到原位就回本，期权不会——这就是期权比正股多出来的风险。
+                </div>
+              )}
+              <div className="mt-1 overflow-x-auto">
+                <table className="w-full min-w-[40rem] text-xs tabular-nums">
+                  <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">合约</th><th className="pr-2 font-normal">成本 → 现在</th><th className="pr-2 font-normal">半年后不动</th><th className="pr-2 font-normal">涨回 +1</th><th className="font-normal">跌回下沿</th></tr></thead>
+                  <tbody>
+                    {outlook.options.rows.map((row) => (
+                      <tr key={row.id} className="border-t border-neutral/20 align-top" data-option-row={row.symbol} data-option-cost={row.cost === null ? 'unknown' : row.upBelowCost ? 'below' : 'ok'}>
+                        <td className="py-1 pr-2">
+                          <div className="font-semibold">{row.label}{row.daysLeftAfter === 0 && <span className="ml-1 font-normal text-loss">半年内到期</span>}</div>
+                          <div className="text-[10px] text-ink-muted">{row.underlying} 现在 {row.underlyingNow.toFixed(2)} → +1 线 {row.underlyingAtPlusOne.toFixed(2)} · 行权价 {row.strike}</div>
+                          {row.costPerShare !== null && <div className="text-[10px] text-ink-muted">每股成本 {row.costPerShare.toFixed(2)}</div>}
+                          {row.breakEven !== null && (
+                            <div className={`text-[10px] font-semibold ${row.upBelowCost ? 'text-loss' : 'text-ink-secondary'}`}>半年后 {row.underlying} 要到 {row.breakEven.toFixed(2)} 才回本</div>
+                          )}
+                        </td>
+                        <td className="py-1 pr-2"><NowVsCost value={row.value} cost={row.cost} money={money} /></td>
+                        <td className="py-1 pr-2"><AfterVsCost after={row.flat} cost={row.cost} money={money} /></td>
+                        <td className="py-1 pr-2"><AfterVsCost after={row.up} cost={row.cost} money={money} /></td>
+                        <td className="py-1"><AfterVsCost after={row.down} cost={row.cost} money={money} /></td>
+                      </tr>
+                    ))}
+                    <tr className="border-t border-neutral/40 align-top font-bold">
+                      <td className="py-1 pr-2">合计</td>
+                      <td className="py-1 pr-2"><NowVsCost value={outlook.options.value} cost={outlook.options.cost} money={money} /></td>
+                      <td className="py-1 pr-2"><AfterVsCost after={outlook.options.flat} cost={outlook.options.cost} money={money} /></td>
+                      <td className="py-1 pr-2"><AfterVsCost after={outlook.options.up} cost={outlook.options.cost} money={money} /></td>
+                      <td className="py-1"><AfterVsCost after={outlook.options.down} cost={outlook.options.cost} money={money} /></td>
+                    </tr>
+                  </tbody>
+                </table>
+                {outlook.options.skipped.length > 0 && <p className="mt-1 text-[11px] text-ink-muted">缺行权价 / 到期日 / 通道、没算进去：{outlook.options.skipped.join('、')}</p>}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -89,31 +213,8 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
         </div>
       )}
 
-      {outlook && (
-        <details className="mt-3">
-          <summary className="cursor-pointer text-xs font-semibold text-ink-secondary">每只怎么算的</summary>
-          <div className="mt-1 overflow-x-auto">
-            <table className="w-full min-w-[30rem] text-xs tabular-nums">
-              <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">代码</th><th className="pr-2 font-normal">Z</th><th className="pr-2 font-normal">持仓市值</th><th className="pr-2 font-normal">涨回 +1</th><th className="font-normal">跌回下沿</th></tr></thead>
-              <tbody>
-                {outlook.families.map((row) => (
-                  <tr key={row.symbol} className="border-t border-neutral/20">
-                    <td className="py-1 pr-2 font-semibold">{row.symbol}</td>
-                    <td className="pr-2">{row.z.toFixed(2)}</td>
-                    <td className="pr-2">{money(row.value)}</td>
-                    <td className="pr-2 text-gain">{row.upPnl ? signedMoney(row.upPnl) : '—'}</td>
-                    <td className="text-loss">{row.downPnl ? signedMoney(row.downPnl) : '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {outlook.missing.length > 0 && <p className="mt-1 text-[11px] text-ink-muted">没有通道数据、按不变算：{outlook.missing.join('、')}</p>}
-            {outlook.excluded.length > 0 && <p className="mt-1 text-[11px] text-ink-muted">期权缺 Delta、没算进去：{outlook.excluded.join('、')}</p>}
-          </div>
-        </details>
-      )}
       <p className="mt-2 text-[11px] text-ink-muted">
-        通道 = 200 日均线 ± 1.5σ；+1 线 = 均线 + 1σ。均线和 σ 按今天不动算，杠杆 ETF 按倍数放大，期权按 Delta 估。只是「如果回到那里」的算术，不是预测，也不是投资建议。
+        通道 = 200 日均线 ± 1.5σ；+1 线 = 均线 + 1σ。均线和 σ 按今天不动算，杠杆 ETF 按倍数放大。期权按半年后重新定价（Black-Scholes，波动率从现在的期权价格反推、半年内不变）。只是「如果回到那里」的算术，不是预测，也不是投资建议。
       </p>
     </section>
   );
