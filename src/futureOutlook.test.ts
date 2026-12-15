@@ -181,14 +181,37 @@ describe('切换涨回到哪条线：0.5 / 0.8 / 1 / 1.3', () => {
       option: { underlying: 'AAA', optionType: 'call', strike: 100, expiration: '2027-12-14', contractMultiplier: 100, delta: 0.4, theta: null, gamma: null, vega: null, impliedVolatility: 0.4, underlyingPrice: 80 },
     });
     const [o] = optionOutlook({ holdings: [opt], alerts: { AAA: alert(80) }, now, targetZ: 0.5 }).rows;
-    expect(o.ladder.map((step) => step.z)).toEqual([0.5, 0.8, 1, 1.3]);
-    expect(o.ladder.map((step) => +step.underlying.toFixed(2))).toEqual([105, 108, 110, 113]);
-    expect(o.ladder[0].value).toBeLessThan(o.ladder[3].value);
-    expect(o.up).toBeCloseTo(o.ladder[0].value);
+    expect(o.ladder.map((step) => step.z)).toEqual([0, 0.5, 0.8, 1, 1.3]);
+    expect(o.ladder.map((step) => +step.underlying.toFixed(2))).toEqual([100, 105, 108, 110, 113]);
+    // 回到 0 线（均线）：从 Z −2 算，时间 = 半年 × 2/3
+    expect(o.ladder[0].years).toBeCloseTo(0.5 * 2 / 3);
+    expect(o.ladder[0].value).toBeLessThan(o.ladder[4].value);
+    expect(o.up).toBeCloseTo(o.ladder[1].value);
     expect(o.upMonth).toBe('2027-05');
     const outlook = portfolioOutlook({ holdings: [row('AAA', 10_000, 80)], alerts: { AAA: alert(80) }, totalAssets: 10_000, targetZ: 0.5 })!;
     // 80 → 105 = +31.25%
     expect(outlook.stocks.up).toBeCloseTo(3_125);
     expect(buyTrials({ holdings: [], alerts: { QQQ: alert(80) }, targetZ: 0.8 })[0].title).toContain('涨回 +0.8 线');
+    expect(buyTrials({ holdings: [], alerts: { QQQ: alert(80) }, targetZ: 0 })[0].title).toContain('涨回 0 线');
+  });
+});
+
+describe('期权极端情况：哪条线都要半年起步', () => {
+  it('近的线也按至少半年算；+1.3 本来就超过半年的不变', () => {
+    expect(yearsToReach(-2, 0, 0.5, 'slow')).toBeCloseTo(0.5);
+    expect(yearsToReach(-2, 0.5, 0.5, 'slow')).toBeCloseTo(0.5);
+    expect(yearsToReach(-2, 1.3, 0.5, 'slow')).toBeCloseTo(0.5 * 3.3 / 3);
+  });
+  it('回得慢，期权到同一条线时值得更少', () => {
+    const now = new Date('2026-12-14T00:00:00Z');
+    const premium = bsPrice('call', 80, 100, 1.0, 0.4);
+    const opt = row('AAA 271217C100', premium * 200, premium, {
+      assetType: 'option', shares: 2,
+      option: { underlying: 'AAA', optionType: 'call', strike: 100, expiration: '2027-12-14', contractMultiplier: 100, delta: 0.4, theta: null, gamma: null, vega: null, impliedVolatility: 0.4, underlyingPrice: 80 },
+    });
+    const normal = optionOutlook({ holdings: [opt], alerts: { AAA: alert(80) }, now, targetZ: 0 }).rows[0];
+    const slow = optionOutlook({ holdings: [opt], alerts: { AAA: alert(80) }, now, targetZ: 0, timing: 'slow' }).rows[0];
+    expect(slow.up).toBeLessThan(normal.up);
+    expect(slow.upMonth).toBe('2027-06');
   });
 });

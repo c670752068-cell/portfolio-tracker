@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
-import { buyTrials, costVerdict, OUTLOOK_RULES, portfolioOutlook, type BuyZone, type CostVerdict, type OutlookCase } from '../futureOutlook';
+import { buyTrials, costVerdict, OUTLOOK_RULES, portfolioOutlook, zLabel, type OptionTiming, type BuyZone, type CostVerdict, type OutlookCase } from '../futureOutlook';
 import type { DisplayCurrency, ExchangeRates, PortfolioMetrics, QuantChannelAlert } from '../types';
 
 interface Props {
@@ -70,13 +70,14 @@ function AfterVsCost({ after, cost, money }: { after: number; cost: number | nul
   );
 }
 
-// 未来预期（用户 2026-12-14）：涨回所选的线（+0.5 / +0.8 / +1 / +1.3）/ 跌回下沿时总资产是多少；现在买入，之后会赚 / 亏多少
+// 未来预期（用户 2026-12-14）：涨回所选的线（0 / +0.5 / +0.8 / +1 / +1.3）/ 跌回下沿时总资产是多少；现在买入，之后会赚 / 亏多少
 export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blocked = false }: Props) {
   const [mode, setMode] = useState<'holding' | 'fixed'>('holding');
   const [targetZ, setTargetZ] = useState<number>(OUTLOOK_RULES.upZ);
-  const outlook = useMemo(() => portfolioOutlook({ holdings: metrics.holdingsMetrics, alerts, totalAssets: metrics.totalValue, targetZ }), [metrics, alerts, targetZ]);
+  const [timing, setTiming] = useState<OptionTiming>('normal');
+  const outlook = useMemo(() => portfolioOutlook({ holdings: metrics.holdingsMetrics, alerts, totalAssets: metrics.totalValue, targetZ, timing }), [metrics, alerts, targetZ, timing]);
   const trials = useMemo(() => buyTrials({ holdings: metrics.holdingsMetrics, alerts, amountMode: mode, blocked, targetZ }), [metrics, alerts, mode, blocked, targetZ]);
-  const line = `+${targetZ}`;
+  const line = zLabel(targetZ);
   if (!outlook && !trials.length) return null;
   const money = (value: number) => formatDisplayMoney(value, displayCurrency, rates);
   const signedMoney = (value: number) => `${value > 0 ? '+' : ''}${money(value)}`;
@@ -92,10 +93,10 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
         <div className="flex overflow-hidden rounded-lg border border-neutral/50 text-xs" role="group" aria-label="涨回到哪条线" data-target-z={targetZ}>
           {OUTLOOK_RULES.zLevels.map((z) => (
             <button key={z} type="button" onClick={() => setTargetZ(z)} aria-pressed={targetZ === z} data-z-button={z}
-              className={`px-3 py-1 font-bold tabular-nums ${targetZ === z ? 'bg-ink-primary text-surface-raised' : 'text-ink-secondary'}`}>+{z}</button>
+              className={`px-3 py-1 font-bold tabular-nums ${targetZ === z ? 'bg-ink-primary text-surface-raised' : 'text-ink-secondary'}`}>{z === 0 ? '0 均线' : zLabel(z)}</button>
           ))}
         </div>
-        <span className="text-[11px] text-ink-muted">期权时间：涨到 +1 按半年，近的线早到、+1.3 晚到</span>
+        <span className="text-[11px] text-ink-muted">0 = 回到 200 日均线（正常位置）。期权时间：涨到 +1 按半年，近的线早到、+1.3 晚到</span>
       </div>
 
       {outlook && (
@@ -151,6 +152,16 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
             <div className="rounded-xl border border-neutral/40 p-3" data-outlook-options>
               <h3 className="text-sm font-bold text-ink-primary">期权 · 跟成本比</h3>
               <p className="text-[11px] text-ink-muted">标的到了那条线时，期权还值多少（已经扣掉这段时间的损耗），再跟当初买的钱比。不动 / 跌回下沿按半年</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-ink-secondary">回得多快</span>
+                <div className="flex overflow-hidden rounded-lg border border-neutral/50 text-xs" role="group" aria-label="期权回得多快" data-option-timing={timing}>
+                  {([['normal', '正常：按距离'], ['slow', '极端：半年起步']] as const).map(([key, label]) => (
+                    <button key={key} type="button" onClick={() => setTiming(key)} aria-pressed={timing === key} data-timing-button={key}
+                      className={`px-2.5 py-1 font-semibold ${timing === key ? (key === 'slow' ? 'bg-loss text-white' : 'bg-ink-primary text-surface-raised') : 'text-ink-secondary'}`}>{label}</button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-ink-muted">{timing === 'slow' ? '极端：回得慢，0 / +0.5 / +0.8 / +1 都要至少半年才到，损耗更多' : '正常：到 +1 算半年，近的线早到（3–4 个月）'}</span>
+              </div>
               {outlook.options.rows.some((row) => row.upBelowCost) && (
                 <div className="mt-2 rounded-lg border border-loss/40 bg-loss/10 p-2 text-xs leading-relaxed text-ink-primary" data-option-cost-warning>
                   <strong className="text-loss">⚠️ 要买期权，先回来看这里：</strong>
@@ -190,9 +201,9 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
                     </tr>
                   </tbody>
                 </table>
-                <h4 className="mt-3 text-xs font-bold text-ink-primary">四条线一起看：涨到哪条线能回本、先走</h4>
+                <h4 className="mt-3 text-xs font-bold text-ink-primary">五条线一起看：涨到哪条线能回本、先走</h4>
                 <table className="mt-1 w-full min-w-[34rem] text-xs tabular-nums" data-option-ladder>
-                  <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">合约</th>{OUTLOOK_RULES.zLevels.map((z) => <th key={z} className={`pr-2 font-normal ${z === targetZ ? 'text-ink-primary' : ''}`}>+{z} 线</th>)}</tr></thead>
+                  <thead><tr className="text-left text-ink-muted"><th className="py-1 pr-2 font-normal">合约</th>{OUTLOOK_RULES.zLevels.map((z) => <th key={z} className={`pr-2 font-normal ${z === targetZ ? 'text-ink-primary' : ''}`}>{z === 0 ? '0 线（均线）' : `${zLabel(z)} 线`}</th>)}</tr></thead>
                   <tbody>
                     {outlook.options.rows.map((row) => (
                       <tr key={row.id} className="border-t border-neutral/20 align-top" data-ladder-row={row.symbol}>

@@ -7,7 +7,7 @@
 // 期权（用户 2026-12-14）：单独列。按「半年后」算——半年后标的到了 +1 线 / 下沿 / 原地不动，期权值多少。
 //   用 Black-Scholes 重新定价：波动率从现在的期权价格反推（反推不出来用券商给的 IV），利率 4%，
 //   剩余时间 = 到期日 − 半年；不到半年就到期的，按到期那天的内在价值算。时间损耗就在这里面，不是拍的平均值。
-// 涨回到哪条线可以切（用户 2026-12-14）：+0.5 / +0.8 / +1 / +1.3。期权的时间跟着距离走：从现在涨到 +1 线按半年算，
+// 涨回到哪条线可以切（用户 2026-12-14）：0（回到均线 = 正常）/ +0.5 / +0.8 / +1 / +1.3。期权的时间跟着距离走：从现在涨到 +1 线按半年算，
 //   近的线按比例更早到（时间损耗少），+1.3 更晚到（损耗多）；最少按 1 个月。下沿、原地不动仍按半年。
 // 只是假设：均线和 σ 按今天不动算，真实走势会变；波动率按现在不变算。
 import { leverageFactorForSymbol, leverageUnderlyingForSymbol } from './leverageMap';
@@ -17,7 +17,8 @@ import type { HoldingMetric, QuantChannelAlert } from './types';
 export const OUTLOOK_RULES = {
   /** 涨回到哪：默认 Z = +1；可以切这几条线 */
   upZ: 1,
-  zLevels: [0.5, 0.8, 1, 1.3],
+  /** 0 = 回到 200 日均线（正常位置）；崩盘时一般是在 −1.5（通道下沿）下面买的 */
+  zLevels: [0, 0.5, 0.8, 1, 1.3],
   /** 期权最少按多久到（年） */
   minYears: 1 / 12,
   /** 期权：从现在涨到 +1 线按多久算（年）；下沿 / 原地不动也按这么久 */
@@ -158,6 +159,7 @@ export function portfolioOutlook(input: {
   totalAssets: number;
   now?: Date;
   targetZ?: number;
+  timing?: OptionTiming;
 }): PortfolioOutlook | null {
   const { alerts, totalAssets } = input;
   const targetZ = input.targetZ ?? OUTLOOK_RULES.upZ;
@@ -196,7 +198,7 @@ export function portfolioOutlook(input: {
       boughtHigh: costPrice !== null && costPrice > geometry.plusOne,
     });
   }
-  const options = optionOutlook({ holdings: input.holdings, alerts, now: input.now, targetZ });
+  const options = optionOutlook({ holdings: input.holdings, alerts, now: input.now, targetZ, timing: input.timing });
   if (!families.length && !options.rows.length) return null;
   const upPnl = families.reduce((sum, row) => sum + row.upPnl, 0);
   const downPnl = families.reduce((sum, row) => sum + row.downPnl, 0);
@@ -249,6 +251,7 @@ export function optionOutlook(input: {
   now?: Date;
   horizonYears?: number;
   targetZ?: number;
+  timing?: OptionTiming;
 }): OptionOutlook {
   const now = input.now ?? new Date();
   const targetZ = input.targetZ ?? OUTLOOK_RULES.upZ;
@@ -287,7 +290,7 @@ export function optionOutlook(input: {
     const priceAt = (familyTarget: number) => valueAt(familyTarget, horizon);
     // 涨到 Z 这条线：多久到、期权那时值多少
     const atZ = (z: number) => {
-      const after = yearsToReach(geometry.z, z, horizon);
+      const after = yearsToReach(geometry.z, z, horizon, input.timing);
       const familyTarget = Math.max(familySpot, geometry.mid + z * geometry.sigma);
       return { z, years: after, month: monthAfter(now, after), underlying: underlyingAt(familyTarget), value: valueAt(familyTarget, after) };
     };
@@ -360,7 +363,7 @@ export function buyTrials(input: {
   targetZ?: number;
 }): BuyTrial[] {
   const { holdings, alerts } = input;
-  const line = `+${input.targetZ ?? OUTLOOK_RULES.upZ}`;
+  const line = zLabel(input.targetZ ?? OUTLOOK_RULES.upZ);
   if (!alerts) return [];
   const fixed = isPositive(input.fixedAmount) ? input.fixedAmount : OUTLOOK_RULES.defaultAmount;
   const held = new Map<string, { value: number; price: number }>();
@@ -403,10 +406,15 @@ function isPositive(value: unknown): value is number {
 }
 
 /** 从现在的 Z 涨到 zTarget 要多久：涨到 +1 按 horizon（半年），按距离比例；最少 1 个月。已经在上面 / 现在就在 +1 上面 → horizon */
-export function yearsToReach(zNow: number, zTarget: number, horizon: number = OUTLOOK_RULES.optionHorizonYears): number {
+export function yearsToReach(zNow: number, zTarget: number, horizon: number = OUTLOOK_RULES.optionHorizonYears, timing: OptionTiming = 'normal'): number {
   if (zTarget <= zNow || zNow >= OUTLOOK_RULES.upZ) return horizon;
-  return Math.max(OUTLOOK_RULES.minYears, horizon * (zTarget - zNow) / (OUTLOOK_RULES.upZ - zNow));
+  const years = Math.max(OUTLOOK_RULES.minYears, horizon * (zTarget - zNow) / (OUTLOOK_RULES.upZ - zNow));
+  // 极端（用户 2026-12-14）：回得慢，哪条线都要半年起步
+  return timing === 'slow' ? Math.max(horizon, years) : years;
 }
+
+/** 期权时间：normal = 按距离（近的线早到）；slow = 极端，哪条线都至少半年才到 */
+export type OptionTiming = 'normal' | 'slow';
 
 function monthAfter(now: Date, years: number): string {
   return new Date(now.getTime() + years * 365.25 * 86_400_000).toISOString().slice(0, 7);
@@ -431,4 +439,9 @@ function solveZ(gap: (z: number) => number, zNow: number): number | null {
     prev = z;
   }
   return null;
+}
+
+/** 线的名字：0 → 「0」，0.8 → 「+0.8」 */
+export function zLabel(z: number): string {
+  return z === 0 ? '0' : `${z > 0 ? '+' : '−'}${Math.abs(z)}`;
 }
