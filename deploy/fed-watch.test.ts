@@ -1,10 +1,10 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  EARNINGS_COMPANIES, createFedWatchRoute, excelSerialDate, horizonExpectation, parseEarningsFilings, parseFomcCalendar, parseFredCsv, parseYahooCloses, parseMptRows, parseMptWorkbook, parseTargetRange, readZipEntries,
+  EARNINGS_COMPANIES, FRED_SERIES, createFedWatchRoute, excelSerialDate, parseFredApi, readFredApiKey, refreshFedWatch, horizonExpectation, parseEarningsFilings, parseFomcCalendar, parseFredCsv, parseYahooCloses, parseMptRows, parseMptWorkbook, parseTargetRange, readZipEntries,
 } from './fed-watch.mjs';
 
 // 全部是假数据
@@ -260,5 +260,39 @@ describe('美联储接口', () => {
     expect(await handle(new URL('https://x/api/other'), { method: 'GET' }, {})).toBe(false);
     await handle(new URL('https://x/api/portfolio/fed'), { method: 'POST' }, {});
     expect(sent[0].status).toBe(405);
+  });
+});
+
+describe('FRED 官方 API key（网页下载链接被挡时用）', () => {
+  it('API 的 JSON 解析成 [日期, 数值]，缺值 "." 丢掉', () => {
+    expect(parseFredApi({ observations: [{ date: '2026-01-02', value: '4.1' }, { date: '2026-01-03', value: '.' }, { date: 'bad', value: '1' }] }))
+      .toEqual([['2026-01-02', 4.1]]);
+    expect(parseFredApi(null)).toEqual([]);
+  });
+  it('key 文件：32 位小写字母数字才算，没有文件返回 null', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fred-key-'));
+    try {
+      await writeFile(join(dir, 'ok'), `${'a1'.repeat(16)}\n`);
+      await writeFile(join(dir, 'bad'), 'not-a-key');
+      expect(await readFredApiKey(join(dir, 'ok'))).toBe('a1'.repeat(16));
+      expect(await readFredApiKey(join(dir, 'bad'))).toBeNull();
+      expect(await readFredApiKey(join(dir, 'missing'))).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('有 key 走官方 API；没 key 且全部失败时提示去配 key', async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      urls.push(url);
+      if (url.startsWith('https://api.stlouisfed.org/')) return Response.json({ observations: [{ date: '2026-01-02', value: '4.1' }] });
+      return new Response('nope', { status: 503 });
+    }) as unknown as typeof fetch;
+    const withKey = await refreshFedWatch({ fetchImpl, retryWaitMs: 0, fredApiKey: 'k'.repeat(32) });
+    expect(withKey.series.DGS2).toEqual([['2026-01-02', 4.1]]);
+    expect(urls.filter((u) => u.startsWith('https://api.stlouisfed.org/'))).toHaveLength(Object.keys(FRED_SERIES).length);
+    expect(withKey.errors.some((e: string) => e.includes('API key'))).toBe(false);
+    const noKey = await refreshFedWatch({ fetchImpl, retryWaitMs: 0 });
+    expect(noKey.errors).toContain('FRED 网页下载链接被挡了，需要在服务器配置 FRED 免费 API key');
   });
 });

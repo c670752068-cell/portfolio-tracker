@@ -11,6 +11,10 @@ import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 
 export const FED_WATCH_FILE = 'fed-watch.json';
+// FRED 的 fredgraph.csv（网页下载链接）2026-12 起会把浏览器样子的请求挂起不回，脚本拿不到数据。
+// 正规做法是 FRED 官方 API（免费申请 key）：有 key 就走 API，没有才退回网页下载链接。key 放服务器这个文件里，不进代码、不进 git。
+export const FRED_API_KEY_FILE = '/opt/portfolio-tracker-data/secrets/fred-api-key';
+const fredApiUrl = (id, start, key) => `https://api.stlouisfed.org/fred/series/observations?series_id=${encodeURIComponent(id)}&observation_start=${start}&file_type=json&api_key=${encodeURIComponent(key)}`;
 export const FED_WATCH_TTL_MS = 6 * 60 * 60_000;
 const FAILED_RETRY_MS = 15 * 60_000;
 
@@ -129,6 +133,26 @@ export function parseFredCsv(text) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(date || '') && raw !== '.' && raw !== '' && Number.isFinite(value)) rows.push([date, value]);
   }
   return rows;
+}
+
+/** FRED 官方 API 的 JSON → 和 parseFredCsv 一样的 [日期, 数值]；缺值是 "." */
+export function parseFredApi(body) {
+  const rows = [];
+  for (const item of Array.isArray(body?.observations) ? body.observations : []) {
+    const value = Number(item?.value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(item?.date || '') && item.value !== '.' && item.value !== '' && Number.isFinite(value)) rows.push([item.date, value]);
+  }
+  return rows;
+}
+
+/** 读服务器上的 FRED key；没有或格式不对返回 null（FRED key 是 32 位小写字母数字） */
+export async function readFredApiKey(file = FRED_API_KEY_FILE) {
+  try {
+    const key = (await readFile(file, 'utf8')).trim();
+    return /^[a-z0-9]{32}$/.test(key) ? key : null;
+  } catch {
+    return null;
+  }
 }
 
 // ── 最小 zip 读取（xlsx 就是 zip）：只读中央目录，deflate 用 zlib 解 ──
@@ -384,20 +408,25 @@ async function withRetry(task, waitMs) {
 }
 
 /** 抓一遍全部数据；某个序列失败就沿用上一份，错误记下来 */
-export async function refreshFedWatch({ fetchImpl = fetch, previous = null, now = () => new Date(), retryWaitMs = 3_000 } = {}) {
+export async function refreshFedWatch({ fetchImpl = fetch, previous = null, now = () => new Date(), retryWaitMs = 3_000, fredApiKey = null } = {}) {
   const series = { ...(previous?.series ?? {}) };
   const errors = [];
   const ids = Object.keys(FRED_SERIES);
   for (let i = 0; i < ids.length; i += 4) {
     await Promise.all(ids.slice(i, i + 4).map(async (id) => {
       try {
-        const rows = parseFredCsv(await withRetry(() => fetchText(fetchImpl, fredUrl(id, FRED_SERIES[id])), retryWaitMs));
+        const rows = fredApiKey
+          ? parseFredApi(await withRetry(() => fetchJson(fetchImpl, fredApiUrl(id, FRED_SERIES[id], fredApiKey)), retryWaitMs))
+          : parseFredCsv(await withRetry(() => fetchText(fetchImpl, fredUrl(id, FRED_SERIES[id])), retryWaitMs));
         if (!rows.length) throw new Error('没有数据');
         series[id] = rows;
       } catch (error) {
         errors.push(`FRED ${id}：${errorText(error)}`);
       }
     }));
+  }
+  if (!fredApiKey && ids.every((id) => errors.some((text) => text.startsWith(`FRED ${id}：`)))) {
+    errors.push('FRED 网页下载链接被挡了，需要在服务器配置 FRED 免费 API key');
   }
   let mpt = previous?.mpt ?? null;
   try {
@@ -444,7 +473,7 @@ async function writeCache(root, value) {
   await rename(temp, target);
 }
 
-export function createFedWatchRoute({ root, sendJson, fetchImpl = fetch, now = () => new Date(), retryWaitMs = 3_000 }) {
+export function createFedWatchRoute({ root, sendJson, fetchImpl = fetch, now = () => new Date(), retryWaitMs = 3_000, readFredKey = readFredApiKey }) {
   let cache = null;
   let lastAttempt = 0;
   let inflight = null;
@@ -459,7 +488,8 @@ export function createFedWatchRoute({ root, sendJson, fetchImpl = fetch, now = (
     if (cache && +now() - lastAttempt < FAILED_RETRY_MS) return cache;
     if (!inflight) {
       lastAttempt = +now();
-      inflight = refreshFedWatch({ fetchImpl, previous: cache, now, retryWaitMs })
+      inflight = readFredKey().catch(() => null)
+        .then((fredApiKey) => refreshFedWatch({ fetchImpl, previous: cache, now, retryWaitMs, fredApiKey }))
         .then(async (value) => {
           // 全部失败就别覆盖旧数据
           if (!Object.keys(value.series).length && !value.mpt) throw new Error(value.errors.join('；') || '取不到数据');
