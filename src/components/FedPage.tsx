@@ -9,6 +9,7 @@ import {
   type BuyAnswer, type BuyPoint, type ExpectationShift, type ExpectationView, type FedView, type FedWatchData, type RateLight,
 } from '../fedWatch';
 import { CatalystCard } from './CatalystCard';
+import { HawkDoveSection } from './HawkDoveCard';
 
 const TONE_CLASS: Record<string, string> = {
   loss: 'bg-loss text-white',
@@ -824,6 +825,7 @@ export function FedPage({ view, data, loading, error }: {
     <section className="space-y-3 md:space-y-5" data-fed-page>
       <BuyCard data={data} />
       <SmartMoneyCard data={data} view={view} />
+      <HawkDoveSection />
       <CatalystCard data={data} today={todayInNewYork(new Date())} />
       <details className="group rounded-2xl border border-neutral/40 bg-surface-raised/60 p-3 md:p-4" data-fed-details>
         <summary className="cursor-pointer text-sm font-semibold text-ink-secondary">详细数据（利率灯、市场押注、通胀、就业、回放、规则）——想看再点开</summary>

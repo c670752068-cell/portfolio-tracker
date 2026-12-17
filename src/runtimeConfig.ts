@@ -103,6 +103,10 @@ export function getServerFedWatchUrl(): string {
   return apiUrl('/api/portfolio/fed');
 }
 
+export function getServerFedHawkDoveUrl(): string {
+  return apiUrl('/api/portfolio/fed-hawk-dove');
+}
+
 export function getServerDecisionLogUrl(): string {
   return apiUrl('/api/portfolio/decision-log');
 }

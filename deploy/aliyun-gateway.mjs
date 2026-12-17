@@ -78,6 +78,7 @@ import { evaluateTqqqGate, tqqqGateEvents, tqqqGateNote, tqqqHoldings, walkTqqqL
 import { buildShameWall } from './shame-wall.mjs';
 import { createNetWorthRoute } from './net-worth.mjs';
 import { createFedWatchRoute } from './fed-watch.mjs';
+import { createFedHawkDoveRoute } from './fed-hawk-dove.mjs';
 import { fedPivotEvents, fedPivotStage } from './fed-pivot.mjs';
 import { createJsonFileCache } from './json-file-cache.mjs';
 import { betaSymbolsFromPositions, computeBetaStats } from './portfolio-beta.mjs';
@@ -987,6 +988,8 @@ const handleNetWorthRoute = createNetWorthRoute({
 });
 // 美联储观察：FRED + 亚特兰大联储，6 小时缓存一次（规则见 fed-watch.mjs / src/fedWatch.ts）
 const handleFedWatchRoute = createFedWatchRoute({ root: PORTFOLIO_ALERTS_ROOT, sendJson });
+// 美联储鹰鸽指数：宏观边际公开接口，3 小时缓存一次（见 fed-hawk-dove.mjs）
+const handleFedHawkDoveRoute = createFedHawkDoveRoute({ root: PORTFOLIO_ALERTS_ROOT, sendJson });
 
 // 量化快照一上传就把推算成交和当日净值抓进决策日志：recent_events 只留最近
 // 50 条，不落盘就会滚掉；每日净值也只有从现在开始攒才有时间加权收益率可算。
@@ -1667,6 +1670,7 @@ const server = createServer(async (req, res) => {
   if (await handleShameWallRoute(url, req, res)) return;
   if (await handleNetWorthRoute(url, req, res)) return;
   if (await handleFedWatchRoute(url, req, res)) return;
+  if (await handleFedHawkDoveRoute(url, req, res)) return;
   if (await handlePanicRoute(url, req, res)) return;
   if (await handleOvernightQuotesRoute(url, req, res)) return;
   if (await handleDataSourcesRoute(url, req, res)) return;
