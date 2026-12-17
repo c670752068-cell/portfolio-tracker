@@ -125,6 +125,8 @@ export interface OptionOutlookRow {
   upBelowCost: boolean;
   /** 每股成本（期权权利金） */
   costPerShare: number | null;
+  /** 张数 × 每张股数：期权总价 ÷ 这个 = 每股价格 */
+  units: number;
 }
 
 export interface OptionOutlook {
@@ -325,6 +327,7 @@ export function optionOutlook(input: {
       breakEvenMonth: breakEvenAt?.month ?? null,
       upBelowCost: cost !== null && up < cost,
       costPerShare: cost === null ? null : cost / (contracts * multiplier),
+      units: contracts * multiplier,
     });
   }
   const sum = (key: 'value' | 'flat' | 'up' | 'down') => rows.reduce((total, row) => total + row[key], 0);
@@ -344,6 +347,8 @@ export interface BuyTrial {
   amount: number;
   /** true = 按当前持仓金额算；false = 没持有，按 10 万算 */
   fromHolding: boolean;
+  /** 自己持有的平均成本价；没持有 / 读不到成本为 null */
+  costPrice: number | null;
   /** 涨回 +1 能赚（spot 已在 +1 上面为 0） */
   upPnl: number;
   upPct: number;
@@ -367,13 +372,19 @@ export function buyTrials(input: {
   const line = zLabel(input.targetZ ?? OUTLOOK_RULES.upZ);
   if (!alerts) return [];
   const fixed = isPositive(input.fixedAmount) ? input.fixedAmount : OUTLOOK_RULES.defaultAmount;
-  const held = new Map<string, { value: number; price: number }>();
+  const held = new Map<string, { value: number; price: number; cost: number; shares: number; costKnown: boolean }>();
   for (const metric of holdings) {
     const holding = metric.holding;
     if (holding.assetType === 'option' || holding.cashEquivalent) continue;
     const symbol = holding.symbol.trim().toUpperCase();
-    const prev = held.get(symbol) ?? { value: 0, price: 0 };
-    held.set(symbol, { value: prev.value + (Number.isFinite(metric.marketValue) ? metric.marketValue : 0), price: holding.currentPrice > 0 ? holding.currentPrice : prev.price });
+    const prev = held.get(symbol) ?? { value: 0, price: 0, cost: 0, shares: 0, costKnown: true };
+    held.set(symbol, {
+      value: prev.value + (Number.isFinite(metric.marketValue) ? metric.marketValue : 0),
+      price: holding.currentPrice > 0 ? holding.currentPrice : prev.price,
+      cost: prev.cost + (metric.costKnown ? metric.cost : 0),
+      shares: prev.shares + holding.shares,
+      costKnown: prev.costKnown && metric.costKnown && metric.cost > 0,
+    });
   }
   const symbols = [...OUTLOOK_RULES.indexes, ...[...held.keys()].filter((s) => !(OUTLOOK_RULES.indexes as readonly string[]).includes(s)).sort()];
   const rows: BuyTrial[] = [];
@@ -397,7 +408,8 @@ export function buyTrials(input: {
         : zone === 'bottom'
         ? `通道下方，可以按阶梯买：现在买 ${k(amount)}，涨回 ${line} 线能赚 ${k(upPnl)}（+${upPct.toFixed(0)}%）`
         : `通道中间：现在买 ${k(amount)}，涨回 ${line} 赚 ${k(upPnl)}，跌回下沿亏 ${k(downPnl)}`;
-    rows.push({ symbol, zone, z: geometry.z, spot, plusOne: geometry.plusOne, lower: geometry.lower, amount, fromHolding, upPnl, upPct, downPnl, downPct, title });
+    const costPrice = mine && mine.costKnown && mine.shares > 0 ? mine.cost / mine.shares : null;
+    rows.push({ symbol, zone, z: geometry.z, spot, plusOne: geometry.plusOne, lower: geometry.lower, amount, fromHolding, costPrice, upPnl, upPct, downPnl, downPct, title });
   }
   return rows;
 }

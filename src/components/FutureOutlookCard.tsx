@@ -42,26 +42,27 @@ const VERDICT: Record<CostVerdict, { text: string; cls: string }> = {
 };
 
 /** 成本 → 现在：现在是浮盈还是浮亏 */
-function NowVsCost({ value, cost, money }: { value: number; cost: number | null; money: (value: number) => string }) {
+function NowVsCost({ value, cost, money, units }: { value: number; cost: number | null; money: (value: number) => string; units?: number }) {
   if (cost === null) return <div><div>现在 {money(value)}</div><div className="text-[10px] text-ink-muted">成本读不到</div></div>;
   const diff = value - cost;
   return (
     <div>
-      <div className="text-ink-muted">成本 {money(cost)}</div>
-      <div>现在 {money(value)}</div>
+      <div className="text-ink-muted">成本 {money(cost)}{units ? <span>（每股 {(cost / units).toFixed(2)}）</span> : null}</div>
+      <div>现在 {money(value)}{units ? <span className="text-ink-muted">（每股 {(value / units).toFixed(2)}）</span> : null}</div>
       <div className={`font-semibold ${diff >= 0 ? 'text-gain' : 'text-loss'}`}>{diff >= 0 ? '浮盈 +' : '浮亏 '}{money(diff)}（{signedPct(diff / cost * 100)}）</div>
     </div>
   );
 }
 
 /** 到了那个位置：值多少，跟成本比赚 / 只回本 / 还亏 */
-function AfterVsCost({ after, cost, money }: { after: number; cost: number | null; money: (value: number) => string }) {
-  if (cost === null) return <div>{money(after)}</div>;
+function AfterVsCost({ after, cost, money, units }: { after: number; cost: number | null; money: (value: number) => string; units?: number }) {
+  const each = units ? <span className="text-ink-muted">（每股 {(after / units).toFixed(2)}）</span> : null;
+  if (cost === null) return <div>{money(after)}{each}</div>;
   const verdict = VERDICT[costVerdict(after, cost)];
   const diff = after - cost;
   return (
     <div>
-      <div>{money(after)}</div>
+      <div>{money(after)}{each}</div>
       <div className="mt-0.5 flex flex-wrap items-center gap-1">
         <span className={`rounded px-1 text-[10px] font-black ${verdict.cls}`}>{verdict.text}</span>
         <span className={`text-[10px] font-semibold ${diff >= 0 ? 'text-gain' : 'text-loss'}`}>{diff >= 0 ? '+' : ''}{money(diff)}（{signedPct(diff / cost * 100)}）</span>
@@ -178,7 +179,7 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
                         <td className="py-1 pr-2">
                           <div className="font-semibold">{row.label}{row.daysLeftAfter === 0 && <span className="ml-1 font-normal text-loss">半年内到期</span>}</div>
                           <div className="text-[10px] text-ink-muted">{row.underlying} 现在 {row.underlyingNow.toFixed(2)} → {line} 线 {row.underlyingAtPlusOne.toFixed(2)}（约 {row.upMonth}）· 行权价 {row.strike}</div>
-                          {row.costPerShare !== null && <div className="text-[10px] text-ink-muted">每股成本 {row.costPerShare.toFixed(2)}</div>}
+                          <div className="text-[10px] tabular-nums text-ink-muted" data-option-cost-price>{row.costPerShare !== null ? <>成本价 <b className="text-ink-secondary">{row.costPerShare.toFixed(2)}</b>/股 → </> : null}现价 {(row.value / row.units).toFixed(2)}/股</div>
                           {row.cost !== null && (
                             <div className={`text-[10px] font-semibold ${row.upBelowCost ? 'text-loss' : 'text-ink-secondary'}`} data-break-even-z={row.breakEvenZ ?? 'none'}>
                               {row.breakEvenZ === null
@@ -187,10 +188,10 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
                             </div>
                           )}
                         </td>
-                        <td className="py-1 pr-2"><NowVsCost value={row.value} cost={row.cost} money={money} /></td>
-                        <td className="py-1 pr-2"><AfterVsCost after={row.flat} cost={row.cost} money={money} /></td>
-                        <td className="py-1 pr-2"><AfterVsCost after={row.up} cost={row.cost} money={money} /></td>
-                        <td className="py-1"><AfterVsCost after={row.down} cost={row.cost} money={money} /></td>
+                        <td className="py-1 pr-2"><NowVsCost value={row.value} cost={row.cost} money={money} units={row.units} /></td>
+                        <td className="py-1 pr-2"><AfterVsCost after={row.flat} cost={row.cost} money={money} units={row.units} /></td>
+                        <td className="py-1 pr-2"><AfterVsCost after={row.up} cost={row.cost} money={money} units={row.units} /></td>
+                        <td className="py-1"><AfterVsCost after={row.down} cost={row.cost} money={money} units={row.units} /></td>
                       </tr>
                     ))}
                     <tr className="border-t border-neutral/40 align-top font-bold">
@@ -208,11 +209,11 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
                   <tbody>
                     {outlook.options.rows.map((row) => (
                       <tr key={row.id} className="border-t border-neutral/20 align-top" data-ladder-row={row.symbol}>
-                        <td className="py-1 pr-2 font-semibold">{row.label}</td>
+                        <td className="py-1 pr-2 font-semibold">{row.label}{row.costPerShare !== null && <div className="text-[10px] font-normal tabular-nums text-ink-muted">成本价 {row.costPerShare.toFixed(2)}/股</div>}</td>
                         {row.ladder.map((step) => (
                           <td key={step.z} className={`py-1 pr-2 ${step.z === targetZ ? 'bg-neutral/10' : ''}`}>
                             <div className="text-[10px] text-ink-muted">约 {step.month} · {row.underlying} {step.underlying.toFixed(2)}</div>
-                            <AfterVsCost after={step.value} cost={row.cost} money={money} />
+                            <AfterVsCost after={step.value} cost={row.cost} money={money} units={row.units} />
                           </td>
                         ))}
                       </tr>
@@ -245,7 +246,7 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold tabular-nums text-ink-primary">{trial.symbol}</span>
                     <span className={`rounded-full px-2 py-0.5 text-[11px] font-black ${zone.pill}`}>{zone.label}</span>
-                    <span className="text-xs tabular-nums text-ink-muted">Z {trial.z.toFixed(2)} · 现价 {trial.spot.toFixed(2)} · {line} 线 {trial.plusOne.toFixed(2)} · 下沿 {trial.lower.toFixed(2)}</span>
+                    <span className="text-xs tabular-nums text-ink-muted">Z {trial.z.toFixed(2)} · 现价 {trial.spot.toFixed(2)} · {line} 线 {trial.plusOne.toFixed(2)} · 下沿 {trial.lower.toFixed(2)}{trial.costPrice !== null && <> · <b className="text-ink-secondary" data-trial-cost-price>成本价 {trial.costPrice.toFixed(2)}</b></>}</span>
                   </div>
                   <p className="mt-1 text-sm font-semibold text-ink-primary">{trial.title}</p>
                   <p className="text-xs tabular-nums text-ink-secondary">

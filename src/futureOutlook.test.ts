@@ -61,6 +61,11 @@ describe('总资产预期', () => {
     })!;
     expect(outlook.families[0]).toMatchObject({ symbol: 'TQQQ', costPrice: 90, plusOne: 108, lower: 85 });
   });
+  it('买入试算也写成本价；没持有的是 null', () => {
+    const trials = buyTrials({ holdings: [row('TQQQ', 9_000, 90, { assetType: 'leveraged_etf', shares: 100 })], alerts: { TQQQ: alert(80), QQQ: alert(95) } });
+    expect(trials.find((t) => t.symbol === 'TQQQ')?.costPrice).toBe(90);
+    expect(trials.find((t) => t.symbol === 'QQQ')?.costPrice).toBeNull();
+  });
 });
 
 describe('买入试算', () => {
