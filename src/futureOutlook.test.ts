@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bsPrice, buyTrials, costVerdict, yearsToReach, channelGeometry, historicalVol, impliedVol, optionOutlook, optionTrial, portfolioOutlook, type OptionTrial } from './futureOutlook';
+import { bsPrice, buyTrials, costVerdict, yearsToReach, channelGeometry, geometryFromBar, historicalVol, impliedVol, lineTrial, optionOutlook, optionTrial, portfolioOutlook, type OptionTrial } from './futureOutlook';
 import type { HoldingMetric, QuantChannelAlert } from './types';
 
 // 全部是假数据：通道 均线 100、σ 10 → 下沿 85、上沿 115、+1 线 110
@@ -283,5 +283,37 @@ describe('期权试算（还没买的）', () => {
     const closes = Array.from({ length: 253 }, (_, i) => (i % 2 ? 101 : 100));
     expect(historicalVol(closes)).toBeCloseTo(Math.log(1.01) * Math.sqrt(252), 2);
     expect(historicalVol([1, 2, 3])).toBeNull();
+  });
+});
+
+describe('常驻嘉宾：现在买，涨到上面的线赚多少、跌到下面的线亏多少', () => {
+  // 假数据：均线 100、σ 10，现价 90（Z −1）
+  const g = channelGeometry(alert(90))!;
+  it('涨到 0 线 = 100、跌到 −3 线 = 70', () => {
+    const t = lineTrial(g, { amount: 10_000, upZ: 0, downZ: -3 });
+    expect(t.upPrice).toBeCloseTo(100);
+    expect(t.downPrice).toBeCloseTo(70);
+    expect(t.upPnl).toBeCloseTo(10_000 * (100 / 90 - 1));
+    expect(t.downPnl).toBeCloseTo(10_000 * (70 / 90 - 1));
+    expect(t.ratio).toBeCloseTo(t.upPnl / -t.downPnl);
+    expect(t.zone).toBe('middle');
+  });
+  it('已经在上面那条线之上：赚 0，没有盈亏比', () => {
+    const t = lineTrial(channelGeometry(alert(112))!, { amount: 10_000, upZ: 1, downZ: -1.5 });
+    expect(t.upPnl).toBe(0);
+    expect(t.ratio).toBeNull();
+    expect(t.zone).toBe('top');
+  });
+  it('用实时价覆盖收盘价', () => {
+    expect(lineTrial(g, { amount: 1, upZ: 0, downZ: -1.5, spot: 80 }).z).toBeCloseTo(-2);
+  });
+});
+
+describe('最后一根 K 线 → 通道', () => {
+  it('均线 = ma200、σ = std200，盘中价当现价', () => {
+    const g = geometryFromBar({ date: '2026-01-02', close: 90, ma200: 100, std200: 10 })!;
+    expect(g.z).toBeCloseTo(-1);
+    expect(g.lower).toBeCloseTo(85);
+    expect(geometryFromBar({ date: 'x', close: 90, ma200: null, std200: 10 })).toBeNull();
   });
 });

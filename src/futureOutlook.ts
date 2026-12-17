@@ -459,6 +459,58 @@ export function zLabel(z: number): string {
   return z === 0 ? '0' : `${z > 0 ? '+' : '−'}${Math.abs(z)}`;
 }
 
+// 常驻嘉宾（用户 2026-12-17）：TQQQ、QQQ、七姊妹一直显示——现在买进去，涨到上面某条线（0 / +0.5 …）赚多少，
+//   跌到下面某条线（下沿 −1.5 / −2 / −2.5 / −3）亏多少，盈亏比多少。线的价格 = 均线 + Z × σ（均线、σ 按今天不动）。
+export const WATCHLIST = {
+  symbols: ['TQQQ', 'QQQ', 'AAPL', 'MSFT', 'GOOG', 'AMZN', 'NVDA', 'META', 'TSLA'],
+  names: { TQQQ: 'TQQQ', QQQ: '纳指 100', AAPL: '苹果', MSFT: '微软', GOOG: '谷歌', AMZN: '亚马逊', NVDA: '英伟达', META: 'Meta', TSLA: '特斯拉' } as Record<string, string>,
+  /** 跌到哪条线：−1.5 = 通道下沿 */
+  downLevels: [-1.5, -2, -2.5, -3],
+} as const;
+
+export interface LineTrial {
+  spot: number;
+  z: number;
+  upZ: number;
+  downZ: number;
+  upPrice: number;
+  downPrice: number;
+  amount: number;
+  /** 现价已经在上面那条线之上 → 0 */
+  upPnl: number;
+  upPct: number;
+  /** 现价已经在下面那条线之下 → 0 */
+  downPnl: number;
+  downPct: number;
+  /** 盈亏比 = 赚的 ÷ 亏的；有一边是 0 时为 null */
+  ratio: number | null;
+  zone: BuyZone;
+}
+
+/** 斜率查询最后一根 K 线（盘中是实时价）→ 通道几何：均线 = ma200，σ = std200 */
+export function geometryFromBar(bar: { date: string; close: number; ma200?: number | null; std200?: number | null } | null | undefined): ChannelGeometry | null {
+  if (!bar || !isPositive(bar.close) || !isPositive(bar.ma200) || !isPositive(bar.std200)) return null;
+  const mid = bar.ma200;
+  const sigma = bar.std200;
+  return { close: bar.close, z: (bar.close - mid) / sigma, mid, sigma, lower: mid - 1.5 * sigma, plusOne: mid + OUTLOOK_RULES.upZ * sigma, asOf: bar.date };
+}
+
+export function lineTrial(geometry: ChannelGeometry, input: { amount: number; upZ: number; downZ: number; spot?: number }): LineTrial {
+  const spot = isPositive(input.spot) ? input.spot : geometry.close;
+  const z = (spot - geometry.mid) / geometry.sigma;
+  const upPrice = geometry.mid + input.upZ * geometry.sigma;
+  const downPrice = Math.max(0.01, geometry.mid + input.downZ * geometry.sigma);
+  const upPct = spot < upPrice ? (upPrice / spot - 1) * 100 : 0;
+  const downPct = spot > downPrice ? (downPrice / spot - 1) * 100 : 0;
+  const upPnl = input.amount * upPct / 100;
+  const downPnl = input.amount * downPct / 100;
+  const zone: BuyZone = z >= OUTLOOK_RULES.topZ ? 'top' : z <= -1.5 ? 'bottom' : 'middle';
+  return {
+    spot, z, upZ: input.upZ, downZ: input.downZ, upPrice, downPrice, amount: input.amount,
+    upPnl, upPct, downPnl, downPct, ratio: upPnl > 0 && downPnl < 0 ? upPnl / -downPnl : null, zone,
+  };
+}
+
 // 期权试算（用户 2026-12-14）：还没买的期权，输入 代码 + 到期日 + 行权价（+ 权利金），
 //   算标的回到下沿 / 0 / +0.5 / +0.8 / +1 / +1.3 各条线时，这张期权值多少、跟买入价比赚亏多少，以及盈亏比。
 //   权利金不填 = 按过去一年的历史波动估一个（真实报价通常更贵，所以会标「估算」）。

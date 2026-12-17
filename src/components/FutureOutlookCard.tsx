@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
+import { PrincipalPanel } from './PrincipalPanel';
+import { WatchlistTrials } from './WatchlistTrials';
 import { buyTrials, costVerdict, OUTLOOK_RULES, portfolioOutlook, zLabel, type OptionTiming, type BuyZone, type CostVerdict, type OutlookCase } from '../futureOutlook';
 import type { DisplayCurrency, ExchangeRates, PortfolioMetrics, QuantChannelAlert } from '../types';
 
@@ -89,15 +91,21 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
         <h2 className="text-base font-bold text-ink-primary">🔮 未来预期</h2>
         {outlook && <span className="text-xs text-ink-muted tabular-nums">现在总资产 {money(outlook.totalAssets)}</span>}
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-ink-secondary">涨回到哪条线</span>
-        <div className="flex overflow-hidden rounded-lg border border-neutral/50 text-xs" role="group" aria-label="涨回到哪条线" data-target-z={targetZ}>
-          {OUTLOOK_RULES.zLevels.map((z) => (
-            <button key={z} type="button" onClick={() => setTargetZ(z)} aria-pressed={targetZ === z} data-z-button={z}
-              className={`px-3 py-1 font-bold tabular-nums ${targetZ === z ? 'bg-ink-primary text-surface-raised' : 'text-ink-secondary'}`}>{z === 0 ? '0 均线' : zLabel(z)}</button>
-          ))}
+      {outlook && (
+        <PrincipalPanel metrics={metrics} rates={rates} money={money}
+          scenarios={[{ label: '现在', total: outlook.totalAssets }, { label: `涨回 ${line} 线`, total: outlook.up.total }, { label: '跌回下沿', total: outlook.down.total }]} />
+      )}
+      <div className="mt-3 rounded-xl bg-neutral/10 p-2.5" data-line-toolbar>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <span className="text-xs font-semibold text-ink-secondary">涨回到哪条线</span>
+          <div className="flex overflow-hidden rounded-lg border border-neutral/50 bg-surface-raised text-xs" role="group" aria-label="涨回到哪条线" data-target-z={targetZ}>
+            {OUTLOOK_RULES.zLevels.map((z) => (
+              <button key={z} type="button" onClick={() => setTargetZ(z)} aria-pressed={targetZ === z} data-z-button={z}
+                className={`px-3 py-1 font-bold tabular-nums ${targetZ === z ? 'bg-ink-primary text-surface-raised' : 'text-ink-secondary hover:bg-neutral/20'}`}>{z === 0 ? '0 均线' : zLabel(z)}</button>
+            ))}
+          </div>
         </div>
-        <span className="text-[11px] text-ink-muted">0 = 回到 200 日均线（正常位置）。期权时间：涨到 +1 按半年，近的线早到、+1.3 晚到</span>
+        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">0 = 回到 200 日均线（正常位置）· 期权时间：涨到 +1 按半年，近的线早到、+1.3 晚到 · 下面「常驻嘉宾」也跟着这里切换</p>
       </div>
 
       {outlook && (
@@ -258,6 +266,8 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
           </ul>
         </div>
       )}
+
+      <WatchlistTrials upZ={targetZ} blocked={blocked} />
 
       <p className="mt-2 text-[11px] text-ink-muted">
         通道 = 200 日均线 ± 1.5σ；+0.8 线 = 均线 + 0.8σ，以此类推。均线和 σ 按今天不动算，杠杆 ETF 按倍数放大。期权到那条线时重新定价（Black-Scholes，波动率从现在的期权价格反推、之后不变）；时间按距离算：从现在涨到 +1 线算半年。只是「如果回到那里」的算术，不是预测，也不是投资建议。
