@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  alarmStatusText,
   beijingTime, buildFedView, expectationView, fedLadderNote, fomcReleaseAt, inflationBreakdown, marketPricing, meetingReaction, meetingsAround,
   buyHistory, buyOutcome, buyText, hawkTurns, oilBaseEffect, withLiveIndex, rateHistory, recessionCheck, valueAt,
   fedPivot, smartMoneyBlock, smartMoneyLead, smartMoneyView,
@@ -411,5 +412,13 @@ describe('转鸽进度', () => {
   });
   it('最近一次是降息：不在加息周期', () => {
     expect(fedPivot(data(3.4, [['2026-01-01', 4], ['2026-09-17', 3.75]]))?.stage).toBe('off');
+  });
+});
+
+describe('报警的说法', () => {
+  it('≥ 75bp 说超过报警线；50–75bp 说还没解除、还差多少', () => {
+    expect(alarmStatusText(80)).toBe('超过 75bp 报警线');
+    expect(alarmStatusText(54)).toBe('报警还没解除：要回落到 50bp 以下才解除，还差 5bp');
+    expect(alarmStatusText(50)).toBe('报警还没解除：要回落到 50bp 以下才解除，还差 1bp');
   });
 });

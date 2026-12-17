@@ -660,6 +660,14 @@ function troughText(point: BuyPoint): string {
   return `标普 ${point.troughDate.slice(5).replace('-', '/')} 跌到过 ${pctText(point.troughPct)}，现在反弹到 ${pctText(point.spxFromHigh)}（纳指 ${pctText(point.ndxFromHigh)}）`;
 }
 
+/** 报警的说法：超过 75bp 报警线；或已经回落到 75bp 以下、但还没到 50bp 解除线（报警有「回落到 50bp 以下才解除」的缓冲） */
+export function alarmStatusText(spreadBp: number | null | undefined): string {
+  const bp = Math.round(spreadBp ?? 0);
+  return bp >= BUY_RULES.alarmSpreadBp
+    ? `超过 ${BUY_RULES.alarmSpreadBp}bp 报警线`
+    : `报警还没解除：要回落到 ${BUY_RULES.alarmExitBp}bp 以下才解除，还差 ${Math.max(0, bp - BUY_RULES.alarmExitBp + 1)}bp`;
+}
+
 export function buyText(point: BuyPoint): BuyText {
   const fallenText = `标普离一年高点 ${pctText(point.spxFromHigh)}，纳指 ${pctText(point.ndxFromHigh)}`;
   const hikes = point.spreadBp === null ? '' : `市场押加息 ${Math.round(point.spreadBp)}bp（约 ${(point.spreadBp / 25).toFixed(1)} 次）`;
@@ -669,7 +677,7 @@ export function buyText(point: BuyPoint): BuyText {
         title: '是，现在买就是在跟美联储作对',
         why: `${fallenText}——还没跌到 10%，市场就${hikes.replace('市场', '')}${point.hawkCount > 0 ? `，这一轮第 ${point.hawkCount} 次放鹰` : ''}`,
         action: point.smartAlarm
-          ? '跑：清掉 3 倍杠杆和期权，正股减仓，不准买入。押加息已经超过 75bp、标普还没跌过一轮，2017 年以来这种时候之后 3 个月纳指 84% 会跌'
+          ? `跑：清掉 3 倍杠杆和期权，正股减仓，不准买入。押加息报警中（${alarmStatusText(point.spreadBp)}）、标普还没跌过一轮，2017 年以来这种时候之后 3 个月纳指 84% 会跌`
           : '拿了利润先走：清掉 3 倍杠杆和期权，正股减仓。等市场真跌下来、美联储没理由再紧了，再按阶梯买回来',
       };
     case 'buy': {
@@ -696,7 +704,7 @@ export function buyText(point: BuyPoint): BuyText {
       if (point.smartAlarm) {
         return {
           title: '跌过一轮了，但聪明钱还在押大幅加息——不准买',
-          why: `${troughText(point)}；但${hikes}，超过 ${BUY_RULES.alarmSpreadBp}bp 报警线`,
+          why: `${troughText(point)}；但${hikes}，${alarmStatusText(point.spreadBp)}`,
           action: `不准买入：个股、指数、杠杆、期权、TQQQ 都不加。等押加息回落到 ${BUY_RULES.alarmExitBp}bp 以下再按阶梯买；VIX ≥ 30 的恐慌期例外，只准小额买指数（QQQM / VOO），不买个股、不加杠杆`,
         };
       }
