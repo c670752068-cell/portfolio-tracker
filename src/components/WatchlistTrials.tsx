@@ -54,13 +54,16 @@ export function WatchlistTrials({ upZ, blocked }: { upZ: number; blocked: boolea
   const downLine = downZ === -1.5 ? '下沿（−1.5）' : `${zLabel(downZ)} 线`;
 
   return (
-    <div className="mt-4 rounded-xl border border-neutral/40 p-3" data-watchlist>
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-sm font-bold text-ink-primary">常驻嘉宾 · 现在买进去会怎样</h3>
-        <span className="text-[11px] text-ink-muted tabular-nums">TQQQ、QQQ、七姊妹 · 每分钟刷新{updated && ` · ${updated} 更新`}</span>
-      </div>
+    <section className="mt-3 rounded-xl border border-neutral/40 bg-surface-raised p-3 md:p-4" data-watchlist>
+      <header className="flex flex-wrap items-start justify-between gap-2 border-b border-neutral/25 pb-2">
+        <div>
+          <h3 className="text-sm font-bold text-ink-primary">常驻嘉宾 · 现在买进去会怎样</h3>
+          <p className="mt-0.5 text-[11px] text-ink-muted">TQQQ、QQQ、七姊妹一直在这里：实时价、斜率，买进去涨到 / 跌到某条线赚亏多少</p>
+        </div>
+        <span className="flex items-center gap-1.5 text-[11px] tabular-nums text-ink-muted"><span className={`h-1.5 w-1.5 rounded-full ${updated ? 'bg-gain' : 'bg-neutral'}`} />每分钟刷新{updated && ` · ${updated}`}</span>
+      </header>
 
-      <div className="mt-2 grid gap-2 rounded-lg bg-neutral/10 p-2 text-xs sm:grid-cols-[auto_1fr] sm:items-center sm:gap-x-3">
+      <div className="mt-3 grid gap-2 rounded-lg bg-neutral/10 p-2.5 text-xs sm:grid-cols-[auto_1fr] sm:items-center sm:gap-x-3">
         <span className="font-semibold text-ink-secondary">跌到哪条线</span>
         <div className="flex w-fit overflow-hidden rounded-lg border border-neutral/50 bg-surface-raised" role="group" aria-label="跌到哪条线">
           {WATCHLIST.downLevels.map((z) => (
@@ -81,7 +84,7 @@ export function WatchlistTrials({ upZ, blocked }: { upZ: number; blocked: boolea
           <input value={custom} onChange={(event) => { setCustom(event.target.value); setPreset(event.target.value.trim() ? null : PRESETS[0]); }}
             placeholder="自己填，如 20000" inputMode="decimal" aria-label="自己填金额（美元）" data-amount-custom
             className={`h-7 w-36 rounded-lg border bg-surface-raised px-2 tabular-nums ${preset === null ? 'border-ink-primary' : 'border-neutral/50'}`} />
-          <span className="text-ink-muted tabular-nums">按 {usd(amount)} 算</span>
+          <span className="text-ink-muted tabular-nums">每只按 <b className="text-ink-secondary">{usd(amount)}</b> 算</span>
         </div>
       </div>
       <p className="mt-1.5 text-[11px] text-ink-muted">涨到哪条线跟上面的「涨回到哪条线」一起切换，现在是 <b className="text-ink-secondary">{upLine}</b>；跌到 <b className="text-ink-secondary">{downLine}</b>。</p>
@@ -90,11 +93,11 @@ export function WatchlistTrials({ upZ, blocked }: { upZ: number; blocked: boolea
       <div className="mt-2 overflow-x-auto">
         <table className="w-full min-w-[40rem] text-xs tabular-nums">
           <thead>
-            <tr className="border-b border-neutral/30 text-ink-muted">
+            <tr className="border-b border-neutral/25 text-[11px] text-ink-muted">
               <th className="py-1.5 pr-2 text-left font-normal">股票</th>
               <th className="px-2 text-right font-normal">现价 · Z</th>
               <th className="px-2 text-right font-normal">200 日斜率（年化）</th>
-              <th className="px-2 text-right font-normal">涨到 {upLine}</th>
+              <th className="px-2 text-right font-semibold text-ink-primary">涨到 {upLine}</th>
               <th className="px-2 text-right font-normal">跌到 {downLine}</th>
               <th className="pl-2 text-right font-normal">盈亏比</th>
             </tr>
@@ -105,7 +108,7 @@ export function WatchlistTrials({ upZ, blocked }: { upZ: number; blocked: boolea
               const name = WATCHLIST.names[symbol];
               if (!quote) {
                 return (
-                  <tr key={symbol} className="border-t border-neutral/20" data-watch-row={symbol}>
+                  <tr key={symbol} className="border-t border-neutral/15" data-watch-row={symbol}>
                     <td className="py-2 pr-2 font-bold text-ink-primary">{symbol}</td>
                     <td colSpan={5} className="px-2 text-right text-ink-muted">{quote === null ? '读不到通道' : '读取中…'}</td>
                   </tr>
@@ -113,7 +116,7 @@ export function WatchlistTrials({ upZ, blocked }: { upZ: number; blocked: boolea
               }
               const t = lineTrial(quote.geometry, { amount, upZ, downZ });
               return (
-                <tr key={symbol} className="border-t border-neutral/20 align-top" data-watch-row={symbol}>
+                <tr key={symbol} className="border-t border-neutral/15 align-top hover:bg-neutral/5" data-watch-row={symbol}>
                   <td className="py-2 pr-2">
                     <div className="font-bold text-ink-primary">{symbol}</div>
                     {name !== symbol && <div className="text-[10px] text-ink-muted">{name}</div>}
@@ -149,6 +152,6 @@ export function WatchlistTrials({ upZ, blocked }: { upZ: number; blocked: boolea
       <p className="mt-1.5 text-[11px] text-ink-muted">
         斜率 = 200 日均线一年的变化（正 = 均线在往上走）。线的价格 = 均线 + Z × σ，均线和 σ 按今天不动算；TQQQ 用它自己的通道。盈亏比 = 涨到那条线赚的 ÷ 跌到那条线亏的。只是算术，不是预测，也不是投资建议。
       </p>
-    </div>
+    </section>
   );
 }

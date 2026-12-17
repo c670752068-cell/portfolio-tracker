@@ -39,7 +39,8 @@ export function PrincipalPanel({ metrics, scenarios, rates, money }: {
 
   const principal = principalFromFlows(log?.cash_flows);
   const estimate = estimatePrincipal(metrics);
-  const base = principal?.total ?? null;
+  // 没登记时先用估算当本金（用户 2026-12-17：先用估算），标明是估算
+  const base = principal?.total ?? estimate;
   const raw = Number(amount.replace(/,/g, ''));
   const usd = amount.trim() ? toUsd(raw, currency, rates) : null;
 
@@ -65,8 +66,8 @@ export function PrincipalPanel({ metrics, scenarios, rates, money }: {
             <>本金 <b className="text-lg tabular-nums" data-principal-total>{money(principal.total)}</b>
               <span className="ml-1 text-[11px] text-ink-muted">（登记了 {principal.count} 笔出入金，「日志」页能改）</span></>
           ) : (
-            <>本金 <b className="text-loss">还没登记</b>
-              {estimate !== null && <span className="ml-1 text-[11px] text-ink-muted" data-principal-estimate>参考估算 {money(estimate)}（现金 + 现在持仓的买入成本，没算已经卖掉的赚亏）</span>}</>
+            <>本金（估算） <b className="text-lg tabular-nums" data-principal-estimate>{estimate !== null ? money(estimate) : '—'}</b>
+              <span className="ml-1 text-[11px] text-ink-muted">= 现金 + 现在持仓的买入成本，没算已经卖掉的赚亏；登记了真实入金就换成登记的数</span></>
           )}
         </div>
         <button type="button" onClick={() => setOpen((v) => !v)} className="rounded-lg border border-neutral/50 px-2.5 py-1 text-xs font-semibold text-ink-secondary" data-principal-toggle>
@@ -81,8 +82,8 @@ export function PrincipalPanel({ metrics, scenarios, rates, money }: {
             if (!diff) return null;
             return (
               <div key={item.label} className="rounded-lg bg-neutral/10 px-2 py-1.5 text-xs tabular-nums">
-                <div className="text-ink-secondary">{item.label} · 比本金</div>
-                <div className={`font-bold ${diff.pnl >= 0 ? 'text-gain' : 'text-loss'}`}>{diff.pnl >= 0 ? '赚 +' : '亏 '}{money(diff.pnl)}（{diff.pct >= 0 ? '+' : ''}{diff.pct.toFixed(1)}%）</div>
+                <div className="text-ink-secondary">{item.label} · 比本金{principal ? '' : '（估算）'}</div>
+                <div className={`font-bold ${diff.pnl >= 0 ? 'text-gain' : 'text-loss'}`}>{diff.pnl >= 0 ? '赚 +' : '亏 '}{money(Math.abs(diff.pnl))}（{diff.pct >= 0 ? '+' : '−'}{Math.abs(diff.pct).toFixed(1)}%）</div>
               </div>
             );
           })}
