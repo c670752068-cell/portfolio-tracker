@@ -43,7 +43,7 @@ function geometryFrom(alert: QuantChannelAlert | null | undefined, last: { close
   });
 }
 
-export function OptionTrialCard({ blocked = false }: { blocked?: boolean }) {
+export function OptionTrialCard({ blocked = false, embedded = false }: { blocked?: boolean; embedded?: boolean }) {
   const [symbol, setSymbol] = useState('NVDA');
   const [optionType, setOptionType] = useState<'call' | 'put'>('call');
   const [strike, setStrike] = useState('');
@@ -87,8 +87,8 @@ export function OptionTrialCard({ blocked = false }: { blocked?: boolean }) {
   const label = 'text-[11px] font-semibold text-ink-secondary';
 
   return (
-    <section aria-label="期权试算" className="rounded-2xl border border-neutral/50 bg-surface-raised p-3 md:p-5" data-option-trial>
-      <h2 className="text-base font-bold text-ink-primary">🧮 期权试算 · 还没买的先算一算</h2>
+    <section aria-label="期权试算" className={embedded ? 'rounded-xl border border-neutral/40 p-3 md:p-4' : 'rounded-2xl border border-neutral/50 bg-surface-raised p-3 md:p-5'} data-option-trial>
+      <h2 className={embedded ? 'text-sm font-bold text-ink-primary' : 'text-base font-bold text-ink-primary'}>{embedded ? '期权试算 · 还没买的先算一算' : '🧮 期权试算 · 还没买的先算一算'}</h2>
       <p className="text-[11px] text-ink-muted">输入代码、到期日、行权价，算标的回到各条线时这张期权值多少、赚还是亏</p>
 
       <form className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7" onSubmit={(e) => { e.preventDefault(); void load(); }}>

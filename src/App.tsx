@@ -784,19 +784,12 @@ export default function App() {
             analysisSnapshot={quantAnalysis}
           />
           {/* 未来预期（用户 2026-12-14）：涨回 +1 / 跌回下沿时总资产多少；现在买入会赚 / 亏多少 */}
-          <FutureOutlookCard metrics={metrics} alerts={channelAlerts} displayCurrency={settings.displayCurrency} rates={rates} blocked={Boolean(fedBlock)} />
-          <OptionTrialCard blocked={Boolean(fedBlock)} />
+          {/* 期权试算、资产与等效敞口放进未来预期的分页（用户 2026-12-17：右上角切换，少滑） */}
+          <FutureOutlookCard metrics={metrics} alerts={channelAlerts} displayCurrency={settings.displayCurrency} rates={rates} blocked={Boolean(fedBlock)}
+            optionTrial={<OptionTrialCard blocked={Boolean(fedBlock)} embedded />}
+            allocation={<AllocationChart metrics={metrics} displayCurrency={settings.displayCurrency} rates={rates} analysisSnapshot={quantAnalysis} />} />
           <BehaviorMirrorCard mirror={quantAnalysis?.behavior_mirror} />
           {lastImport && <ImportResultNotice result={lastImport} onClose={() => setLastImport(null)} onUndo={undoLastImport} />}
-          <div className="rounded-xl border border-neutral/40 bg-surface-raised p-3">
-            <h2 className="mb-2 text-sm font-semibold">资产与等效敞口</h2>
-            <AllocationChart
-              metrics={metrics}
-              displayCurrency={settings.displayCurrency}
-              rates={rates}
-              analysisSnapshot={quantAnalysis}
-            />
-          </div>
         </section>
       )}
 

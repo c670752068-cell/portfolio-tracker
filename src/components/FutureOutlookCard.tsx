@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
 import { PrincipalPanel } from './PrincipalPanel';
 import { WatchlistTrials } from './WatchlistTrials';
@@ -12,7 +12,19 @@ interface Props {
   rates: ExchangeRates;
   /** 债券报警时，通道下方也先别买 */
   blocked?: boolean;
+  /** 放进分页里的期权试算、资产与等效敞口（用户 2026-12-17：右上角直接切换，少滑） */
+  optionTrial?: ReactNode;
+  allocation?: ReactNode;
 }
+
+type TabKey = 'overview' | 'stocks' | 'options' | 'buy' | 'watch' | 'trial' | 'allocation';
+const TAB_STORE = 'future-outlook-tab';
+const readTab = (): TabKey => {
+  try {
+    const value = localStorage.getItem(TAB_STORE);
+    return (['overview', 'stocks', 'options', 'buy', 'watch', 'trial', 'allocation'] as string[]).includes(value ?? '') ? value as TabKey : 'overview';
+  } catch { return 'overview'; }
+};
 
 const ZONE: Record<BuyZone, { label: string; pill: string; row: string }> = {
   top: { label: '通道上方 · 别买', pill: 'bg-loss text-white', row: 'border-l-loss' },
@@ -94,28 +106,74 @@ function AfterVsCost({ after, cost, money, units }: { after: number; cost: numbe
 }
 
 // 未来预期（用户 2026-12-14）：涨回所选的线（0 / +0.5 / +0.8 / +1 / +1.3）/ 跌回下沿时总资产是多少；现在买入，之后会赚 / 亏多少
-export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blocked = false }: Props) {
+export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blocked = false, optionTrial, allocation }: Props) {
+  const [tab, setTabState] = useState<TabKey>(readTab);
+  const cardRef = useRef<HTMLElement>(null);
+  // 分页栏贴在网站顶栏下面：量顶栏高度（手机、电脑不一样，还会随换行变）
+  const [stickyTop, setStickyTop] = useState(0);
+  useEffect(() => {
+    const header = document.querySelector<HTMLElement>('.portfolio-header');
+    if (!header || typeof ResizeObserver === 'undefined') return;
+    const measure = () => setStickyTop(getComputedStyle(header).position === 'sticky' ? header.getBoundingClientRect().height : 0);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+  const setTab = (next: TabKey) => {
+    setTabState(next);
+    try { localStorage.setItem(TAB_STORE, next); } catch { /* 隐私模式 */ }
+    // 已经往下滑过了卡片顶部：切换后回到卡片开头，不用自己往回滑
+    const card = cardRef.current;
+    if (card && card.getBoundingClientRect().top < stickyTop) {
+      window.scrollTo({ top: window.scrollY + card.getBoundingClientRect().top - stickyTop - 8, behavior: 'smooth' });
+    }
+  };
   const [mode, setMode] = useState<'holding' | 'fixed'>('holding');
   const [targetZ, setTargetZ] = useState<number>(OUTLOOK_RULES.upZ);
   const [timing, setTiming] = useState<OptionTiming>('normal');
   const outlook = useMemo(() => portfolioOutlook({ holdings: metrics.holdingsMetrics, alerts, totalAssets: metrics.totalValue, targetZ, timing }), [metrics, alerts, targetZ, timing]);
   const trials = useMemo(() => buyTrials({ holdings: metrics.holdingsMetrics, alerts, amountMode: mode, blocked, targetZ }), [metrics, alerts, mode, blocked, targetZ]);
   const line = zLabel(targetZ);
-  if (!outlook && !trials.length) return null;
+  const tabs: { key: TabKey; label: string; show: boolean }[] = [
+    { key: 'overview', label: '总览', show: Boolean(outlook) },
+    { key: 'stocks', label: '正股', show: Boolean(outlook) },
+    { key: 'options', label: '期权', show: Boolean(outlook?.options.rows.length) },
+    { key: 'buy', label: '买入 / 持仓', show: trials.length > 0 },
+    { key: 'watch', label: '常驻嘉宾', show: true },
+    { key: 'trial', label: '期权试算', show: Boolean(optionTrial) },
+    { key: 'allocation', label: '资产等效', show: Boolean(allocation) },
+  ];
+  const visible = tabs.filter((item) => item.show);
+  const active: TabKey = visible.some((item) => item.key === tab) ? tab : visible[0].key;
+  const usesLine = active !== 'trial' && active !== 'allocation';
   const money = (value: number) => formatDisplayMoney(value, displayCurrency, rates);
   const signedMoney = (value: number) => `${value > 0 ? '+' : ''}${money(value)}`;
 
   return (
-    <section aria-label="未来预期" className="rounded-2xl border border-neutral/50 bg-surface-raised p-3 md:p-5" data-future-outlook>
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-base font-bold text-ink-primary">🔮 未来预期</h2>
-        {outlook && <span className="text-xs text-ink-muted tabular-nums">现在总资产 {money(outlook.totalAssets)}</span>}
+    <section ref={cardRef} aria-label="未来预期" className="rounded-2xl border border-neutral/50 bg-surface-raised p-3 md:p-5" data-future-outlook>
+      <div className="sticky z-30 -mx-3 -mt-3 flex flex-col gap-2 rounded-t-2xl border-b border-neutral/25 bg-surface-raised/95 px-3 pb-2 pt-3 backdrop-blur md:-mx-5 md:-mt-5 md:px-5 md:pt-5 lg:flex-row lg:items-center lg:justify-between"
+        style={{ top: stickyTop }} data-outlook-header>
+        <div className="flex items-baseline justify-between gap-3 lg:justify-start">
+          <h2 className="whitespace-nowrap text-base font-bold text-ink-primary">🔮 未来预期</h2>
+          {outlook && <span className="whitespace-nowrap text-xs text-ink-muted tabular-nums">现在总资产 {money(outlook.totalAssets)}</span>}
+        </div>
+        <nav className="-mx-3 overflow-x-auto px-3 [scrollbar-width:none] lg:mx-0 lg:px-0" aria-label="未来预期分页">
+          <div className="flex w-max gap-1 rounded-xl bg-neutral/15 p-1" role="tablist" data-outlook-tabs>
+            {visible.map((item) => (
+              <button key={item.key} type="button" role="tab" aria-selected={active === item.key} onClick={() => setTab(item.key)} data-outlook-tab={item.key}
+                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${active === item.key ? 'bg-surface-raised text-ink-primary shadow-sm' : 'text-ink-secondary hover:text-ink-primary'}`}>
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </nav>
       </div>
-      {outlook && (
+      {outlook && active === 'overview' && (
         <PrincipalPanel metrics={metrics} rates={rates} money={money}
           scenarios={[{ label: '现在', total: outlook.totalAssets }, { label: `涨回 ${line} 线`, total: outlook.up.total }, { label: '跌回下沿', total: outlook.down.total }]} />
       )}
-      <div className="mt-3 rounded-xl bg-neutral/10 p-2.5" data-line-toolbar>
+      {usesLine && <div className="mt-3 rounded-xl bg-neutral/10 p-2.5" data-line-toolbar>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <span className="text-xs font-semibold text-ink-secondary">涨回到哪条线</span>
           <div className="flex overflow-hidden rounded-lg border border-neutral/50 bg-surface-raised text-xs" role="group" aria-label="涨回到哪条线" data-target-z={targetZ}>
@@ -125,10 +183,10 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
             ))}
           </div>
         </div>
-        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">0 = 回到 200 日均线（正常位置）· 期权时间：涨到 +1 按半年，近的线早到、+1.3 晚到 · 下面「常驻嘉宾」也跟着这里切换</p>
-      </div>
+        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">0 = 回到 200 日均线（正常位置）· 期权时间：涨到 +1 按半年，近的线早到、+1.3 晚到 · 「常驻嘉宾」也跟着这里切换</p>
+      </div>}
 
-      {outlook && (
+      {outlook && active === 'overview' && (
         <div className="mt-2 grid gap-2 sm:grid-cols-2" data-outlook-cases>
           <CaseTile label={`涨回 ${line} 线时，总资产`} hint={`没到 ${line} 线的持仓都涨回各自通道的 ${line} 线`} item={outlook.up} tone="gain" money={money}
             split={outlook.options.rows.length ? `正股 ${signedMoney(outlook.stocks.up)} · 期权（到那条线时）${signedMoney(outlook.options.up - outlook.options.value)}` : undefined} />
@@ -139,7 +197,7 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
 
       {outlook && (
         <div className="mt-3 space-y-3">
-          <Section data-outlook-stocks title="正股 / ETF · 跟成本比" hint={`涨回去不一定赚：买贵了、买多了，涨回 ${line} 可能只是回本，甚至还亏`}>
+          {active === 'stocks' && <Section data-outlook-stocks title="正股 / ETF · 跟成本比" hint={`涨回去不一定赚：买贵了、买多了，涨回 ${line} 可能只是回本，甚至还亏`}>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[34rem] text-xs tabular-nums">
                 <thead><tr className="border-b border-neutral/25 text-left"><th className={TH}>代码</th><th className={TH}>成本 → 现在</th><th className={`${TH} text-ink-primary`}>涨回 {line} 线</th><th className={TH}>跌回下沿</th></tr></thead>
@@ -175,8 +233,8 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
               </table>
               {outlook.missing.length > 0 && <p className="mt-2 text-[11px] text-ink-muted">没有通道数据、按不变算：{outlook.missing.join('、')}</p>}
             </div>
-          </Section>
-          {outlook.options.rows.length > 0 && (
+          </Section>}
+          {active === 'options' && outlook.options.rows.length > 0 && (
             <Section data-outlook-options title="期权 · 跟成本比" hint="标的到了那条线时，期权还值多少（已经扣掉这段时间的损耗），再跟当初买的钱比。不动 / 跌回下沿按半年">
               <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-neutral/10 p-2">
                 <span className="text-xs font-semibold text-ink-secondary">回得多快</span>
@@ -195,12 +253,12 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
                 </div>
               )}
               <div className="mt-1 overflow-x-auto">
-                <table className="w-full min-w-[40rem] text-xs tabular-nums">
+                <table className="w-full min-w-[46rem] text-xs tabular-nums">
                   <thead><tr className="border-b border-neutral/25 text-left"><th className={TH}>合约</th><th className={TH}>成本 → 现在</th><th className={TH}>半年后不动</th><th className={`${TH} text-ink-primary`}>涨回 {line} 线</th><th className={TH}>跌回下沿</th></tr></thead>
                   <tbody>
                     {outlook.options.rows.map((row) => (
                       <tr key={row.id} className="border-t border-neutral/15" data-option-row={row.symbol} data-option-cost={row.cost === null ? 'unknown' : row.upBelowCost ? 'below' : 'ok'}>
-                        <td className={`${TD} max-w-[15rem]`}>
+                        <td className={`${TD} min-w-[13rem] max-w-[16rem]`}>
                           <div className="font-bold text-ink-primary">{row.label}{row.daysLeftAfter === 0 && <span className="ml-1 font-normal text-loss">半年内到期</span>}</div>
                           <div className="text-[10px] text-ink-muted">{row.underlying} 现在 {row.underlyingNow.toFixed(2)} → {line} 线 {row.underlyingAtPlusOne.toFixed(2)}（约 {row.upMonth}）· 行权价 {row.strike}</div>
                           <div className="text-[10px] tabular-nums text-ink-muted" data-option-cost-price>{row.costPerShare !== null ? <>成本价 <b className="text-ink-secondary">{row.costPerShare.toFixed(2)}</b>/股 → </> : null}现价 {(row.value / row.units).toFixed(2)}/股</div>
@@ -251,7 +309,7 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
         </div>
       )}
 
-      {trials.length > 0 && (
+      {active === 'buy' && trials.length > 0 && (
         <div className="mt-3">
           <Section title="现在买入会怎样 · 你的持仓" hint={`按通道位置：上方别买、中间等、下方按阶梯买。涨回 ${line} 线赚多少、跌回下沿亏多少`} right={
             <div className="flex overflow-hidden rounded-lg border border-neutral/50 text-xs" role="group" aria-label="按多少钱算">
@@ -283,11 +341,14 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
         </div>
       )}
 
-      <WatchlistTrials upZ={targetZ} blocked={blocked} />
+      {/* 常驻嘉宾一直挂着（藏起来也在后台取数），切过去马上有数字 */}
+      <div className={active === 'watch' ? '' : 'hidden'}><WatchlistTrials upZ={targetZ} blocked={blocked} /></div>
+      {active === 'trial' && <div className="mt-3">{optionTrial}</div>}
+      {active === 'allocation' && <div className="mt-3 rounded-xl border border-neutral/40 p-3 md:p-4" data-outlook-allocation><h3 className="mb-2 text-sm font-bold text-ink-primary">资产与等效敞口</h3>{allocation}</div>}
 
-      <p className="mt-2 text-[11px] text-ink-muted">
+      {usesLine && active !== 'watch' && <p className="mt-2 text-[11px] text-ink-muted">
         通道 = 200 日均线 ± 1.5σ；+0.8 线 = 均线 + 0.8σ，以此类推。均线和 σ 按今天不动算，杠杆 ETF 按倍数放大。期权到那条线时重新定价（Black-Scholes，波动率从现在的期权价格反推、之后不变）；时间按距离算：从现在涨到 +1 线算半年。只是「如果回到那里」的算术，不是预测，也不是投资建议。
-      </p>
+      </p>}
     </section>
   );
 }
