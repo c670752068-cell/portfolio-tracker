@@ -52,6 +52,15 @@ describe('总资产预期', () => {
     expect(outlook.families[0].symbol).toBe('NVDA');
     expect(outlook.up.pnl).toBeCloseTo(200);
   });
+  it('TQQQ 这种通道看自己的杠杆 ETF：也有成本价、线价', () => {
+    const outlook = portfolioOutlook({
+      holdings: [row('TQQQ', 9_000, 90, { assetType: 'leveraged_etf', shares: 100 })],
+      alerts: { TQQQ: alert(80) },
+      totalAssets: 9_000,
+      targetZ: 0.8,
+    })!;
+    expect(outlook.families[0]).toMatchObject({ symbol: 'TQQQ', costPrice: 90, plusOne: 108, lower: 85 });
+  });
 });
 
 describe('买入试算', () => {

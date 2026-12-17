@@ -121,9 +121,10 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
                     <tr key={row.symbol} className="border-t border-neutral/20 align-top" data-stock-row={row.symbol}>
                       <td className="py-1 pr-2">
                         <div className="font-semibold">{row.symbol} <span className="font-normal text-ink-muted">Z {row.z.toFixed(2)}</span></div>
-                        {row.costPrice !== null && (
-                          <div className="text-[10px] text-ink-muted">成本价 {row.costPrice.toFixed(2)} · {line} 线 {row.plusOne.toFixed(2)}</div>
-                        )}
+                        <div className="text-[10px] tabular-nums text-ink-muted" data-line-prices>
+                          现价 {row.spot.toFixed(2)} → <b className="text-ink-secondary">{line} 线 {row.plusOne.toFixed(2)}</b>
+                          <br />下沿 {row.lower.toFixed(2)}{row.costPrice !== null && ` · 成本价 ${row.costPrice.toFixed(2)}`}
+                        </div>
                         {row.boughtHigh && <span className="mt-0.5 inline-block rounded bg-loss px-1.5 text-[10px] font-black text-white" data-bought-high>买贵了：成本价比 {line} 线还高</span>}
                       </td>
                       <td className="py-1 pr-2"><NowVsCost value={row.value} cost={row.cost} money={money} /></td>

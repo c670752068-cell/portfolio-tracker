@@ -72,7 +72,7 @@ export interface OutlookFamily {
   downPnl: number;
   /** 买入成本合计；有一笔读不到成本就是 null */
   cost: number | null;
-  /** 正股自己的平均成本价（只有直接持有这只时才有） */
+  /** 这只自己的平均成本价（只有直接持有这只时才有；杠杆 ETF 通道看自己的也算） */
   costPrice: number | null;
   /** 成本价比 +1 线还高：涨回 +1 也是亏 */
   boughtHigh: boolean;
@@ -180,7 +180,8 @@ export function portfolioOutlook(input: {
     const spot = spots.get(family) ?? geometry.close;
     const members = holdings.filter((metric) => scenarioFamilyFor(metric.holding) === family);
     const cost = members.every((metric) => metric.costKnown && metric.cost > 0) ? members.reduce((sum, metric) => sum + metric.cost, 0) : null;
-    const plain = members.filter((metric) => metric.holding.symbol.trim().toUpperCase() === family && metric.holding.assetType !== 'leveraged_etf');
+    // 直接持有这只（TQQQ / SOXL / FNGU 这种通道就看自己的杠杆 ETF 也算）才有成本价
+    const plain = members.filter((metric) => metric.holding.symbol.trim().toUpperCase() === family);
     const plainShares = plain.reduce((sum, metric) => sum + metric.holding.shares, 0);
     const costPrice = plain.length && plain.every((metric) => metric.costKnown) && plainShares > 0 ? plain.reduce((sum, metric) => sum + metric.cost, 0) / plainShares : null;
     const run = (target: number) => {
