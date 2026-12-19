@@ -1,7 +1,7 @@
 // 常驻嘉宾（用户 2026-12-17）：TQQQ、QQQ、七姊妹一直显示——实时斜率；现在买进去，涨到上面那条线赚多少、
 // 跌到下面那条线（下沿 / −2 / −2.5 / −3）亏多少、盈亏比。金额默认 $5k / $10k，也能自己填。每分钟刷新一次（页面在前台时）。
 import { useEffect, useState } from 'react';
-import { geometryFromBar, lineTrial, WATCHLIST, zLabel, type ChannelGeometry } from '../futureOutlook';
+import { geometryFromBar, lineTrial, WATCHLIST, zLabel, type ChannelGeometry, type LineMode } from '../futureOutlook';
 import { fetchMaSlopeDashboard } from '../maSlopeQuery';
 import { pollWhileVisible } from '../pollWhileVisible';
 import { getServerMaSlopeUrl } from '../runtimeConfig';
@@ -15,7 +15,7 @@ const pct = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${Mat
 
 const segment = (active: boolean) => `px-2.5 py-1 font-semibold tabular-nums ${active ? 'bg-ink-primary text-surface-raised' : 'text-ink-secondary hover:bg-neutral/20'}`;
 
-export function WatchlistTrials({ upZ, blocked }: { upZ: number; blocked: boolean }) {
+export function WatchlistTrials({ upZ, blocked, lineMode = 'fixed' }: { upZ: number; blocked: boolean; lineMode?: LineMode }) {
   const [quotes, setQuotes] = useState<Record<string, Quote | null>>({});
   const [updated, setUpdated] = useState<string | null>(null);
   const [downZ, setDownZ] = useState<number>(-3);
@@ -28,7 +28,7 @@ export function WatchlistTrials({ upZ, blocked }: { upZ: number; blocked: boolea
     const pull = () => {
       Promise.all(WATCHLIST.symbols.map(async (symbol) => {
         try {
-          const result = await fetchMaSlopeDashboard(endpoint, symbol, { range: '1y', slopeWindow: 8 });
+          const result = await fetchMaSlopeDashboard(endpoint, symbol, { range: '1y', slopeWindow: 20 });
           const series = result.dashboard?.series ?? [];
           const last = series[series.length - 1];
           const geometry = geometryFromBar(last);
@@ -114,7 +114,7 @@ export function WatchlistTrials({ upZ, blocked }: { upZ: number; blocked: boolea
                   </tr>
                 );
               }
-              const t = lineTrial(quote.geometry, { amount, upZ, downZ });
+              const t = lineTrial(quote.geometry, { amount, upZ, downZ, lineMode, slopePct: quote.slope });
               return (
                 <tr key={symbol} className="border-t border-neutral/15 align-top hover:bg-neutral/5" data-watch-row={symbol}>
                   <td className="py-2 pr-2">
@@ -150,7 +150,7 @@ export function WatchlistTrials({ upZ, blocked }: { upZ: number; blocked: boolea
         </table>
       </div>
       <p className="mt-1.5 text-[11px] text-ink-muted">
-        斜率 = 200 日均线一年的变化（正 = 均线在往上走）。线的价格 = 均线 + Z × σ，均线和 σ 按今天不动算；TQQQ 用它自己的通道。盈亏比 = 涨到那条线赚的 ÷ 跌到那条线亏的。只是算术，不是预测，也不是投资建议。
+        斜率 = 200 日均线最近 20 天的变化折成一年（正 = 均线在往上走）。线的价格 = 均线 + Z × σ，{lineMode === 'slope' ? '均线按斜率推算到大约涨到那条线的时候（下方的线按半年后），σ 不变；' : '均线和 σ 按今天不动算；'}TQQQ 用它自己的通道。盈亏比 = 涨到那条线赚的 ÷ 跌到那条线亏的。只是算术，不是预测，也不是投资建议。
       </p>
     </section>
   );

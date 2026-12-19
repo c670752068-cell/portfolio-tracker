@@ -321,3 +321,53 @@
   .decision-layout .decision-data-line { font-size:10px; }
   .decision-layout .decision-search input { width:0; flex:1; }
 }
+
+/* 工具栏（2026-12-18）：贴在网站顶栏下面，当前标的 + 上一只/下一只 + 跳转 */
+.decision-toolbar { position:sticky; z-index:30; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; padding:8px 14px; border:1px solid color-mix(in srgb,var(--color-neutral) 40%,transparent); border-radius:14px; background:color-mix(in srgb,var(--color-surface-raised) 94%,transparent); backdrop-filter:blur(10px); box-shadow:0 4px 18px rgb(0 0 0 / .06); }
+.decision-toolbar-current { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; min-width:0; font-variant-numeric:tabular-nums; }
+.decision-toolbar-current strong { font-size:17px; font-weight:800; letter-spacing:-.01em; }
+.decision-toolbar-current small { color:var(--color-ink-muted); font-size:12px; }
+.decision-toolbar-z,.decision-toolbar-slope { font-size:12px; font-weight:700; color:var(--color-ink-secondary); }
+.decision-toolbar-z.is-negative-z { color:var(--color-gain); }
+.decision-toolbar-z.is-positive-z { color:var(--color-loss); }
+.decision-toolbar-action { padding:2px 8px; border-radius:999px; font-size:11px; font-weight:800; background:color-mix(in srgb,var(--color-neutral) 30%,transparent); color:var(--color-ink-primary); }
+.decision-toolbar-action.is-buy { background:var(--color-gain); color:#fff; }
+.decision-toolbar-action.is-sell { background:var(--color-loss); color:#fff; }
+.decision-toolbar-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+.decision-toolbar-step { display:flex; align-items:center; overflow:hidden; border:1px solid color-mix(in srgb,var(--color-neutral) 50%,transparent); border-radius:9px; font-size:12px; font-variant-numeric:tabular-nums; }
+.decision-toolbar-step button { width:32px; height:30px; font-weight:800; color:var(--color-ink-secondary); }
+.decision-toolbar-step button:hover { background:color-mix(in srgb,var(--color-neutral) 22%,transparent); color:var(--color-ink-primary); }
+.decision-toolbar-step span { min-width:52px; text-align:center; color:var(--color-ink-muted); border-inline:1px solid color-mix(in srgb,var(--color-neutral) 35%,transparent); line-height:30px; }
+.decision-toolbar-jump { display:flex; gap:2px; padding:2px; border-radius:9px; background:color-mix(in srgb,var(--color-neutral) 16%,transparent); }
+.decision-toolbar-jump button { padding:5px 10px; border-radius:7px; font-size:12px; font-weight:700; color:var(--color-ink-secondary); }
+.decision-toolbar-jump button:hover { background:var(--color-surface-raised); color:var(--color-ink-primary); }
+.decision-toolbar-keys { font-size:11px; color:var(--color-ink-muted); }
+.decision-toolbar-keys kbd { display:inline-block; min-width:18px; margin-right:2px; padding:0 4px; border:1px solid color-mix(in srgb,var(--color-neutral) 55%,transparent); border-bottom-width:2px; border-radius:5px; font:600 10px/16px ui-monospace,monospace; text-align:center; }
+@media(max-width:800px) { .decision-toolbar-keys { display:none; } .decision-toolbar { padding:7px 10px; border-radius:12px; } .decision-toolbar-tools { width:100%; justify-content:space-between; } }
+/* 市场指标收成一行（点开看大卡片） */
+.decision-market-strip { border:1px solid color-mix(in srgb,var(--color-neutral) 40%,transparent); border-radius:14px; background:var(--color-surface-raised); }
+.decision-market-strip>summary { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; padding:8px 12px; cursor:pointer; list-style:none; }
+.decision-market-strip>summary::-webkit-details-marker { display:none; }
+.decision-market-strip[open]>summary { border-bottom:1px solid color-mix(in srgb,var(--color-neutral) 30%,transparent); }
+.market-chip { display:inline-flex; align-items:baseline; gap:6px; padding:4px 10px; border-radius:9px; background:color-mix(in srgb,var(--color-neutral) 14%,transparent); font-size:12px; font-variant-numeric:tabular-nums; }
+.market-chip small { color:var(--color-ink-muted); font-size:11px; }
+.market-chip strong { font-size:14px; font-weight:800; color:var(--color-ink-primary); }
+.market-chip em { font-style:normal; font-size:11px; font-weight:700; color:var(--color-ink-secondary); }
+.market-chip.is-ready { background:color-mix(in srgb,var(--color-gain) 14%,transparent); }
+.market-chip.is-ready em { color:var(--color-gain); }
+.market-chip.is-danger { background:color-mix(in srgb,var(--color-loss) 14%,transparent); }
+.market-chip.is-danger em { color:var(--color-loss); }
+.market-strip-toggle { margin-left:auto; font-size:11px; font-weight:700; color:var(--color-ink-muted); }
+.decision-market-strip[open] .market-strip-toggle-open { display:none; }
+.decision-market-strip:not([open]) .market-strip-toggle-close { display:none; }
+/* 手机：工具栏压成两行，按钮不吃全局 44px 最小高度 */
+.decision-toolbar button { min-height:0; }
+@media(max-width:800px) {
+  .decision-toolbar { gap:6px; }
+  .decision-toolbar-current { gap:4px 8px; }
+  .decision-toolbar-current strong { font-size:15px; }
+  .decision-toolbar-current small { display:none; }
+  .decision-toolbar-step button { width:34px; height:32px; }
+  .decision-toolbar-step span { line-height:32px; min-width:46px; }
+  .decision-toolbar-jump button { padding:6px 9px; }
+}

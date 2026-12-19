@@ -504,6 +504,8 @@ export default function App() {
   // TQQQ 还能买多少 = QQQ 通道、分档、总仓位、Beta 几个上限里最小的（总仓位和 Beta 优先）
   // 第 0 档 = 卖出档：冲到通道上沿的股票 + 情绪（CNN、VIX）→ 要不要考虑减仓；TQQQ 也要看 QQQ / SPY 通道
   const channelAlerts = useChannelAlerts();
+  // 每只的 200 日均线年化斜率（20 日窗口）：未来预期「按斜率推算」线的位置用
+  const maSlopes = useMemo(() => Object.fromEntries(Object.entries(quantAnalysis?.symbols ?? {}).map(([symbol, item]) => [symbol, item?.ma_slope?.annualized_pct ?? null])), [quantAnalysis]);
   const tqqqChannel = useMemo(() => tqqqChannelCap({
     qqq: channelAlerts?.QQQ, spy: channelAlerts?.SPY, spyDrawdownPct: tqqqGate?.spy?.drawdownPct ?? null, vix: tqqqGate?.vix?.close ?? null,
   }), [channelAlerts, tqqqGate]);
@@ -785,7 +787,7 @@ export default function App() {
           />
           {/* 未来预期（用户 2026-12-14）：涨回 +1 / 跌回下沿时总资产多少；现在买入会赚 / 亏多少 */}
           {/* 期权试算、资产与等效敞口放进未来预期的分页（用户 2026-12-17：右上角切换，少滑） */}
-          <FutureOutlookCard metrics={metrics} alerts={channelAlerts} displayCurrency={settings.displayCurrency} rates={rates} blocked={Boolean(fedBlock)}
+          <FutureOutlookCard metrics={metrics} alerts={channelAlerts} displayCurrency={settings.displayCurrency} rates={rates} blocked={Boolean(fedBlock)} slopes={maSlopes}
             optionTrial={<OptionTrialCard blocked={Boolean(fedBlock)} embedded />}
             allocation={<AllocationChart metrics={metrics} displayCurrency={settings.displayCurrency} rates={rates} analysisSnapshot={quantAnalysis} />} />
           <BehaviorMirrorCard mirror={quantAnalysis?.behavior_mirror} />

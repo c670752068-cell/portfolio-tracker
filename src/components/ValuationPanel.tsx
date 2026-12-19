@@ -64,7 +64,14 @@ export function ValuationPanel({
   if (!valuation) return <PreparingState />;
   return (
     <div className="decision-page space-y-3 md:space-y-5">
-      <MarketIndicators snapshot={snapshot} positionBadge={positionBadge} />
+      {/* 决策页（用户 2026-12-18：更工具化）：四个市场指标收成一行，点开才看大卡片；总览页还是大卡片 */}
+      <details className="decision-market-strip" data-market-strip>
+        <summary>
+          <MarketStrip valuation={valuation} vix={vixContext(snapshot)} />
+          <span className="market-strip-toggle"><span className="market-strip-toggle-open">展开详情 ⌄</span><span className="market-strip-toggle-close">收起 ⌃</span></span>
+        </summary>
+        <div className="p-2 md:p-3"><MarketIndicators snapshot={snapshot} positionBadge={positionBadge} /></div>
+      </details>
       <DecisionWorkspace
         initialSymbol={initialSymbol}
         snapshot={snapshot}
@@ -184,6 +191,33 @@ function CurrentIndicators({
 }
 
 const VXSMH_ZONE_STATE = { 平稳: 'normal', 平常: 'neutral', 高波动: 'ready' } as const;
+
+/** 一行看完 CNN / 纳指 PE / VXSMH / VIX：颜色只分「达标」（绿）、「警戒」（红）、其他 */
+function MarketStrip({ valuation, vix }: { valuation: QuantValuationTab; vix: QuantVixContext | null }) {
+  const { data } = useVolatility();
+  const vxsmh = data?.items.find((item) => item.key === 'VXSMH') ?? null;
+  const freshness = valuationFreshness(valuation.ndx);
+  const cnnValue = finite(valuation.cnn.current_score);
+  const peValue = finite(valuation.ndx.current_pe);
+  const vixValue = vix?.available ? finite(vix.value) : null;
+  const vxsmhValue = vxsmh?.price ?? null;
+  const vxsmhZoneName = vxsmhZone(vxsmhValue);
+  const chips: { key: string; label: string; value: string; note: string; state: IndicatorState }[] = [
+    { key: 'cnn', label: 'CNN', value: numberText(cnnValue, 0), note: ratingText(valuation.cnn.rating).split(' ')[0], state: thresholdState(cnnValue, (v) => v <= CNN_UNLOCK) },
+    { key: 'pe', label: '纳指 PE', value: numberText(peValue), note: freshness.effectivelyStale ? '数据旧了' : valuation.ndx.zone && valuation.ndx.zone !== '数据缺失' ? valuation.ndx.zone : '', state: freshness.effectivelyStale ? 'unavailable' : ndxIndicatorState(peValue) },
+    { key: 'vxsmh', label: 'VXSMH', value: numberText(vxsmhValue), note: vxsmhZoneName ?? '', state: vxsmhZoneName === null ? 'unavailable' : VXSMH_ZONE_STATE[vxsmhZoneName] },
+    { key: 'vix', label: 'VIX', value: numberText(vixValue), note: vix?.zone_label ?? '', state: thresholdState(vixValue, (v) => v >= VIX_UNLOCK) },
+  ];
+  return (
+    <>
+      {chips.map((chip) => (
+        <span key={chip.key} className={`market-chip is-${chip.state}`} data-market-chip={chip.key}>
+          <small>{chip.label}</small><strong>{chip.value}</strong>{chip.note && <em>{chip.note}</em>}
+        </span>
+      ))}
+    </>
+  );
+}
 
 /** 半导体版 VIX，占原来标普 500 估值的位置。只作参考，不进仓位上限；颜色看所在区间，不看当天涨跌。 */
 export function VxsmhCard({ item }: { item: VolatilityItem | null }) {

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatDisplayMoney } from '../displayCurrency';
 import { PrincipalPanel } from './PrincipalPanel';
+import { useStickyTop } from '../useStickyTop';
 import { WatchlistTrials } from './WatchlistTrials';
-import { buyTrials, costVerdict, OUTLOOK_RULES, portfolioOutlook, zLabel, type OptionTiming, type BuyZone, type CostVerdict, type OutlookCase } from '../futureOutlook';
+import { buyTrials, costVerdict, type LineMode, OUTLOOK_RULES, portfolioOutlook, zLabel, type OptionTiming, type BuyZone, type CostVerdict, type OutlookCase } from '../futureOutlook';
 import type { DisplayCurrency, ExchangeRates, PortfolioMetrics, QuantChannelAlert } from '../types';
 
 interface Props {
@@ -15,7 +16,14 @@ interface Props {
   /** 放进分页里的期权试算、资产与等效敞口（用户 2026-12-17：右上角直接切换，少滑） */
   optionTrial?: ReactNode;
   allocation?: ReactNode;
+  /** 每只的 200 日均线年化斜率（%）：「按斜率推算」时用 */
+  slopes?: Record<string, number | null | undefined>;
 }
+
+const MODE_STORE = 'future-outlook-line-mode';
+const readMode = (): LineMode => {
+  try { return localStorage.getItem(MODE_STORE) === 'slope' ? 'slope' : 'fixed'; } catch { return 'fixed'; }
+};
 
 type TabKey = 'overview' | 'stocks' | 'options' | 'buy' | 'watch' | 'trial' | 'allocation';
 const TAB_STORE = 'future-outlook-tab';
@@ -106,20 +114,13 @@ function AfterVsCost({ after, cost, money, units }: { after: number; cost: numbe
 }
 
 // 未来预期（用户 2026-12-14）：涨回所选的线（0 / +0.5 / +0.8 / +1 / +1.3）/ 跌回下沿时总资产是多少；现在买入，之后会赚 / 亏多少
-export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blocked = false, optionTrial, allocation }: Props) {
+export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blocked = false, optionTrial, allocation, slopes }: Props) {
+  const [lineMode, setLineModeState] = useState<LineMode>(readMode);
+  const setLineMode = (next: LineMode) => { setLineModeState(next); try { localStorage.setItem(MODE_STORE, next); } catch { /* 隐私模式 */ } };
   const [tab, setTabState] = useState<TabKey>(readTab);
   const cardRef = useRef<HTMLElement>(null);
-  // 分页栏贴在网站顶栏下面：量顶栏高度（手机、电脑不一样，还会随换行变）
-  const [stickyTop, setStickyTop] = useState(0);
-  useEffect(() => {
-    const header = document.querySelector<HTMLElement>('.portfolio-header');
-    if (!header || typeof ResizeObserver === 'undefined') return;
-    const measure = () => setStickyTop(getComputedStyle(header).position === 'sticky' ? header.getBoundingClientRect().height : 0);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(header);
-    return () => observer.disconnect();
-  }, []);
+  // 分页栏贴在网站顶栏下面
+  const stickyTop = useStickyTop();
   const setTab = (next: TabKey) => {
     setTabState(next);
     try { localStorage.setItem(TAB_STORE, next); } catch { /* 隐私模式 */ }
@@ -132,8 +133,8 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
   const [mode, setMode] = useState<'holding' | 'fixed'>('holding');
   const [targetZ, setTargetZ] = useState<number>(OUTLOOK_RULES.upZ);
   const [timing, setTiming] = useState<OptionTiming>('normal');
-  const outlook = useMemo(() => portfolioOutlook({ holdings: metrics.holdingsMetrics, alerts, totalAssets: metrics.totalValue, targetZ, timing }), [metrics, alerts, targetZ, timing]);
-  const trials = useMemo(() => buyTrials({ holdings: metrics.holdingsMetrics, alerts, amountMode: mode, blocked, targetZ }), [metrics, alerts, mode, blocked, targetZ]);
+  const outlook = useMemo(() => portfolioOutlook({ holdings: metrics.holdingsMetrics, alerts, totalAssets: metrics.totalValue, targetZ, timing, slopes, lineMode }), [metrics, alerts, targetZ, timing, slopes, lineMode]);
+  const trials = useMemo(() => buyTrials({ holdings: metrics.holdingsMetrics, alerts, amountMode: mode, blocked, targetZ, slopes, lineMode }), [metrics, alerts, mode, blocked, targetZ, slopes, lineMode]);
   const line = zLabel(targetZ);
   const tabs: { key: TabKey; label: string; show: boolean }[] = [
     { key: 'overview', label: '总览', show: Boolean(outlook) },
@@ -182,8 +183,19 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
                 className={`px-3 py-1 font-bold tabular-nums ${targetZ === z ? 'bg-ink-primary text-surface-raised' : 'text-ink-secondary hover:bg-neutral/20'}`}>{z === 0 ? '0 均线' : zLabel(z)}</button>
             ))}
           </div>
+          <span className="text-xs font-semibold text-ink-secondary lg:ml-3">线的位置</span>
+          <div className="flex overflow-hidden rounded-lg border border-neutral/50 bg-surface-raised text-xs" role="group" aria-label="线的位置" data-line-mode={lineMode}>
+            {([['fixed', '今天不动'], ['slope', '按斜率推算']] as const).map(([key, label]) => (
+              <button key={key} type="button" onClick={() => setLineMode(key)} aria-pressed={lineMode === key} data-line-mode-button={key}
+                className={`px-3 py-1 font-bold ${lineMode === key ? 'bg-ink-primary text-surface-raised' : 'text-ink-secondary hover:bg-neutral/20'}`}>{label}</button>
+            ))}
+          </div>
         </div>
-        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">0 = 回到 200 日均线（正常位置）· 期权时间：涨到 +1 按半年，近的线早到、+1.3 晚到 · 「常驻嘉宾」也跟着这里切换</p>
+        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
+          0 = 200 日均线，每天都在变 · {lineMode === 'slope'
+            ? <b className="text-ink-secondary">按斜率推算：均线按它现在的斜率挪到「大约涨到那条线的时候」（+1 线约半年后，近的线早到）；跌回下沿按半年后。假设斜率不变，只是推算</b>
+            : '今天不动：各条线都按今天的位置算'} · 「常驻嘉宾」也跟着这里切换
+        </p>
       </div>}
 
       {outlook && active === 'overview' && (
@@ -342,7 +354,7 @@ export function FutureOutlookCard({ metrics, alerts, displayCurrency, rates, blo
       )}
 
       {/* 常驻嘉宾一直挂着（藏起来也在后台取数），切过去马上有数字 */}
-      <div className={active === 'watch' ? '' : 'hidden'}><WatchlistTrials upZ={targetZ} blocked={blocked} /></div>
+      <div className={active === 'watch' ? '' : 'hidden'}><WatchlistTrials upZ={targetZ} blocked={blocked} lineMode={lineMode} /></div>
       {active === 'trial' && <div className="mt-3">{optionTrial}</div>}
       {active === 'allocation' && <div className="mt-3 rounded-xl border border-neutral/40 p-3 md:p-4" data-outlook-allocation><h3 className="mb-2 text-sm font-bold text-ink-primary">资产与等效敞口</h3>{allocation}</div>}
 

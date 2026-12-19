@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bsPrice, buyTrials, costVerdict, yearsToReach, channelGeometry, geometryFromBar, historicalVol, impliedVol, lineTrial, optionOutlook, optionTrial, portfolioOutlook, type OptionTrial } from './futureOutlook';
+import { bsPrice, buyTrials, costVerdict, yearsToReach, channelGeometry, driftGeometry, geometryFromBar, historicalVol, linesAt, impliedVol, lineTrial, optionOutlook, optionTrial, portfolioOutlook, type OptionTrial } from './futureOutlook';
 import type { HoldingMetric, QuantChannelAlert } from './types';
 
 // 全部是假数据：通道 均线 100、σ 10 → 下沿 85、上沿 115、+1 线 110
@@ -315,5 +315,30 @@ describe('最后一根 K 线 → 通道', () => {
     expect(g.z).toBeCloseTo(-1);
     expect(g.lower).toBeCloseTo(85);
     expect(geometryFromBar({ date: 'x', close: 90, ma200: null, std200: 10 })).toBeNull();
+  });
+});
+
+describe('按斜率推算线的位置', () => {
+  const g = geometryFromBar({ date: '2026-01-02', close: 80, ma200: 100, std200: 10 })!; // Z −2
+  it('均线按年化斜率线性挪，σ 不变', () => {
+    const d = driftGeometry(g, -20, 0.5); // 半年 −10%
+    expect(d.mid).toBeCloseTo(90);
+    expect(d.lower).toBeCloseTo(75);
+    expect(d.sigma).toBe(10);
+    expect(driftGeometry(g, null, 0.5)).toBe(g);
+    expect(driftGeometry(g, -500, 1).mid).toBeCloseTo(20); // 最多挪掉 80%
+  });
+  it('涨到 0 线：Z −2 → 0 用 1/3 年；跌回下沿按半年', () => {
+    const lines = linesAt(g, { mode: 'slope', slopePct: -30, targetZ: 0 });
+    expect(lines.upYears).toBeCloseTo(0.5 * 2 / 3);
+    expect(lines.up.mid).toBeCloseTo(100 * (1 - 0.3 * lines.upYears!));
+    expect(lines.down.lower).toBeCloseTo(85 - 15);
+    expect(linesAt(g, { mode: 'fixed', slopePct: -30, targetZ: 0 }).up).toBe(g);
+  });
+  it('常驻嘉宾：斜率负的，0 线更低，赚得更少', () => {
+    const fixed = lineTrial(g, { amount: 10_000, upZ: 0, downZ: -3 });
+    const slope = lineTrial(g, { amount: 10_000, upZ: 0, downZ: -3, lineMode: 'slope', slopePct: -30 });
+    expect(slope.upPrice).toBeLessThan(fixed.upPrice);
+    expect(slope.upPnl).toBeLessThan(fixed.upPnl);
   });
 });

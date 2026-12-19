@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Holding, QuantAnalysisSnapshot, QuantChannelReviewSnapshot } from '../types';
 import type { OneTapRefreshState } from '../oneTapRefresh';
 import { fetchChannelReview, fetchMaSlopeDashboard, type MaSlopeDashboardResult } from '../maSlopeQuery';
@@ -20,6 +20,7 @@ import type { SmartMoneyBlock } from '../fedWatch';
 import { applyTqqqGate, useTqqqGate } from '../tqqqGate';
 import { DecisionAnswerPanel } from './DecisionAnswerPanel';
 import { drawdownDisplay } from '../drawdownDisplay';
+import { useStickyTop } from '../useStickyTop';
 import './DecisionWorkspace.css';
 
 interface Props {
@@ -178,13 +179,73 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
   const fallbackSlope = closedPoint ? annualSlope(points, closedPoint.date) : null;
   const busy = loading || ['requested', 'throttled', 'waiting'].includes(refreshState?.phase ?? '');
 
+  // 工具栏（用户 2026-12-18：更工具化）：贴在顶栏下面，一直看得到当前标的；上一只 / 下一只；跳到信号表 / 斜率曲线 / 估值
+  const stickyTop = useStickyTop();
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const jumpTo = (id: string) => {
+    const target = document.getElementById(id);
+    if (!target) return;
+    const offset = stickyTop + (toolbarRef.current?.getBoundingClientRect().height ?? 0) + 8;
+    window.scrollTo({ top: window.scrollY + target.getBoundingClientRect().top - offset, behavior: 'smooth' });
+  };
+  // 上一只 / 下一只按固定顺序走（列表会把高亮的顶到最上面，不能拿它当顺序）
+  const stableVisible = rows.filter((item) => visible.some((v) => v.symbol === item.symbol));
+  const order = zSort ? [...stableVisible].sort(compareZ(zSort)) : stableVisible.length ? stableVisible : rows;
+  const position = order.findIndex((item) => item.symbol === selected);
+  const step = (delta: number) => {
+    if (!order.length) return;
+    const next = order[((position < 0 ? 0 : position) + delta + order.length) % order.length];
+    if (!next) return;
+    if (!displayedRows.some((item) => item.symbol === next.symbol)) setExpanded(true);
+    setSelected(next.symbol); setMode('closed');
+    markRead(inbox.unread.filter((e) => e.symbol === next.symbol).map((e) => e.id));
+  };
+  const stepRef = useRef(step);
+  useEffect(() => { stepRef.current = step; });
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+      if (event.key === '/') { event.preventDefault(); searchRef.current?.focus(); }
+      else if (event.key === 'j' || event.key === 'J') stepRef.current(1);
+      else if (event.key === 'k' || event.key === 'K') stepRef.current(-1);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   return <div className="decision-workspace space-y-4 md:space-y-5">
-    <section className="decision-layout decision-view-indicators" data-testid="decision-signals">
+    <div ref={toolbarRef} className="decision-toolbar" style={{ top: stickyTop }} data-decision-toolbar>
+      <div className="decision-toolbar-current">
+        <strong>{selected}</strong>
+        <small>{name(selected)}</small>
+        <span className={`signal-badge signal-${row.state}`}>{OBSERVATION_LABELS[row.state]}</span>
+        <span className={`decision-toolbar-z ${row.z != null && row.z < 0 ? 'is-negative-z' : row.z != null && row.z > 0 ? 'is-positive-z' : ''}`}>Z {signed(row.z)}</span>
+        <span className="decision-toolbar-slope">斜率 {pct(row.slope, true)}</span>
+        <span className={`decision-toolbar-action is-${selectedAction.kind}`}>{selectedAction.label}</span>
+      </div>
+      <div className="decision-toolbar-tools">
+        <div className="decision-toolbar-step" role="group" aria-label="切换标的">
+          <button type="button" onClick={() => step(-1)} aria-label="上一只（K）" title="上一只（K）">↑</button>
+          <span>{position >= 0 ? position + 1 : '–'} / {order.length}</span>
+          <button type="button" onClick={() => step(1)} aria-label="下一只（J）" title="下一只（J）">↓</button>
+        </div>
+        <nav className="decision-toolbar-jump" aria-label="跳到">
+          <button type="button" onClick={() => jumpTo('decision-signals')}>信号表</button>
+          <button type="button" onClick={() => jumpTo('decision-charts')}>斜率曲线</button>
+          <button type="button" onClick={() => jumpTo('decision-valuation')}>估值</button>
+        </nav>
+        <span className="decision-toolbar-keys" aria-hidden="true"><kbd>J</kbd><kbd>K</kbd> 切换 · <kbd>/</kbd> 搜索</span>
+      </div>
+    </div>
+    <section id="decision-signals" className="decision-layout decision-view-indicators" data-testid="decision-signals">
       <div className="decision-panel">
       <header className="decision-title-row">
         <h2>股票与指数决策</h2>
         <div className="decision-search">
-          <input aria-label="搜索股票代码或中文名称" placeholder="搜索股票代码或中文名称" value={search} onChange={(event) => { setSearch(event.target.value); setExpanded(false); }} />
+          <input ref={searchRef} aria-label="搜索股票代码或中文名称" placeholder="搜索股票代码或中文名称" value={search} onChange={(event) => { setSearch(event.target.value); setExpanded(false); }} />
           <button className="decision-button" disabled={busy || cooldownSeconds > 0} onClick={() => { setRefreshKey((value) => value + 1); onRefresh?.(); }}>{busy ? '刷新中…' : cooldownSeconds ? `${cooldownSeconds}s` : '刷新'}</button>
         </div>
       </header>
@@ -228,7 +289,9 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
         preview={partial ? { date: partial.date, close: partial.close, z: partial.zscore200 ?? null, annualSlope: annualSlope(points, partial.date), slopeDate: partial.date } : estimatedPreview(points, liveQuote?.symbol === selected ? liveQuote.quote : null)}
       />
     </section>
+    <div id="decision-charts" />
     <MaSlopeExplorer snapshot={snapshot} holdings={holdings} selectedSymbol={selected} onSelectedSymbolChange={setSelected} onDashboard={receiveDashboard} displayMode={mode} onDisplayModeChange={setMode} breakoutEvents={review.breakout_history} compact />
+    <div id="decision-valuation" />
     <StockForwardValuationExplorer key={selected} selectedSymbol={selected} onSelectedSymbolChange={setSelected} compact valuation={snapshot.stock_forward_valuation} ttmHistory={snapshot.pe_history} forwardIndexHistory={snapshot.pe_history_forward} indexEtfValuation={snapshot.index_etf_valuation} />
   </div>;
 }

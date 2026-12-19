@@ -155,6 +155,30 @@ export interface PortfolioOutlook {
   excluded: string[];
 }
 
+// 线的位置（用户 2026-12-18）：0 线 = 200 日均线，每天都在变。
+//   fixed = 按今天不动算；slope = 按 200 日均线的年化斜率推算到「大约涨到那条线的时候」再算。
+//   时间：涨到所选线用 yearsToReach（+1 线半年、近的线早到）；跌回下沿 / 别的下方线按半年。
+//   均线按斜率线性挪（最多挪掉 80%），σ 不变。只是假设斜率不变的推算。
+export type LineMode = 'fixed' | 'slope';
+
+export function driftGeometry(geometry: ChannelGeometry, slopePct: number | null | undefined, years: number, upZ: number = OUTLOOK_RULES.upZ): ChannelGeometry {
+  if (typeof slopePct !== 'number' || !Number.isFinite(slopePct) || !(years > 0)) return geometry;
+  const mid = geometry.mid * Math.max(0.2, 1 + slopePct / 100 * years);
+  const shift = mid - geometry.mid;
+  return { ...geometry, mid, lower: geometry.lower + shift, plusOne: mid + upZ * geometry.sigma };
+}
+
+/** 涨到所选线时 / 跌回下沿时的通道（fixed 模式两个都是今天的） */
+export function linesAt(geometry: ChannelGeometry, input: { mode?: LineMode; slopePct?: number | null; targetZ: number; timing?: OptionTiming }): { up: ChannelGeometry; down: ChannelGeometry; upYears: number | null } {
+  if (input.mode !== 'slope') return { up: geometry, down: geometry, upYears: null };
+  const upYears = yearsToReach(geometry.z, input.targetZ, OUTLOOK_RULES.optionHorizonYears, input.timing);
+  return {
+    up: driftGeometry(geometry, input.slopePct, upYears, input.targetZ),
+    down: driftGeometry(geometry, input.slopePct, OUTLOOK_RULES.optionHorizonYears, input.targetZ),
+    upYears,
+  };
+}
+
 export function portfolioOutlook(input: {
   holdings: HoldingMetric[];
   alerts: Record<string, QuantChannelAlert> | null | undefined;
@@ -162,6 +186,9 @@ export function portfolioOutlook(input: {
   now?: Date;
   targetZ?: number;
   timing?: OptionTiming;
+  /** 每只的 200 日均线年化斜率（%），按斜率推算时用 */
+  slopes?: Record<string, number | null | undefined>;
+  lineMode?: LineMode;
 }): PortfolioOutlook | null {
   const { alerts, totalAssets } = input;
   const targetZ = input.targetZ ?? OUTLOOK_RULES.upZ;
@@ -186,6 +213,7 @@ export function portfolioOutlook(input: {
     const plain = members.filter((metric) => metric.holding.symbol.trim().toUpperCase() === family);
     const plainShares = plain.reduce((sum, metric) => sum + metric.holding.shares, 0);
     const costPrice = plain.length && plain.every((metric) => metric.costKnown) && plainShares > 0 ? plain.reduce((sum, metric) => sum + metric.cost, 0) / plainShares : null;
+    const lines = linesAt(geometry, { mode: input.lineMode, slopePct: input.slopes?.[family], targetZ, timing: input.timing });
     const run = (target: number) => {
       if (target === spot) return 0;
       const result = simulateScenario({ family, holdings, spot, targetPrice: target, days: 0, totalAssets });
@@ -193,15 +221,15 @@ export function portfolioOutlook(input: {
       return result.totalPnl;
     };
     families.push({
-      symbol: family, z: geometry.z, spot, plusOne: geometry.plusOne, lower: geometry.lower, value,
-      upPnl: run(Math.max(spot, geometry.plusOne)),
-      downPnl: run(Math.min(spot, geometry.lower)),
+      symbol: family, z: geometry.z, spot, plusOne: lines.up.plusOne, lower: lines.down.lower, value,
+      upPnl: run(Math.max(spot, lines.up.plusOne)),
+      downPnl: run(Math.min(spot, lines.down.lower)),
       cost,
       costPrice,
-      boughtHigh: costPrice !== null && costPrice > geometry.plusOne,
+      boughtHigh: costPrice !== null && costPrice > lines.up.plusOne,
     });
   }
-  const options = optionOutlook({ holdings: input.holdings, alerts, now: input.now, targetZ, timing: input.timing });
+  const options = optionOutlook({ holdings: input.holdings, alerts, now: input.now, targetZ, timing: input.timing, slopes: input.slopes, lineMode: input.lineMode });
   if (!families.length && !options.rows.length) return null;
   const upPnl = families.reduce((sum, row) => sum + row.upPnl, 0);
   const downPnl = families.reduce((sum, row) => sum + row.downPnl, 0);
@@ -255,6 +283,8 @@ export function optionOutlook(input: {
   horizonYears?: number;
   targetZ?: number;
   timing?: OptionTiming;
+  slopes?: Record<string, number | null | undefined>;
+  lineMode?: LineMode;
 }): OptionOutlook {
   const now = input.now ?? new Date();
   const targetZ = input.targetZ ?? OUTLOOK_RULES.upZ;
@@ -294,7 +324,8 @@ export function optionOutlook(input: {
     // 涨到 Z 这条线：多久到、期权那时值多少
     const atZ = (z: number) => {
       const after = yearsToReach(geometry.z, z, horizon, input.timing);
-      const familyTarget = Math.max(familySpot, geometry.mid + z * geometry.sigma);
+      const at = input.lineMode === 'slope' ? driftGeometry(geometry, input.slopes?.[family], after, z) : geometry;
+      const familyTarget = Math.max(familySpot, at.mid + z * at.sigma);
       return { z, years: after, month: monthAfter(now, after), underlying: underlyingAt(familyTarget), value: valueAt(familyTarget, after) };
     };
     const cost = metric.costKnown && metric.cost > 0 ? metric.cost : null;
@@ -310,7 +341,7 @@ export function optionOutlook(input: {
       value,
       flat: priceAt(familySpot),
       up,
-      down: priceAt(Math.min(familySpot, geometry.lower)),
+      down: priceAt(Math.min(familySpot, (input.lineMode === 'slope' ? driftGeometry(geometry, input.slopes?.[family], horizon) : geometry).lower)),
       daysLeftAfter: Math.round(left * 365.25),
       upYears: target.years,
       upMonth: target.month,
@@ -367,6 +398,8 @@ export function buyTrials(input: {
   /** 债券报警（fedWatch.smartMoneyBlock）：通道下方也先别买 */
   blocked?: boolean;
   targetZ?: number;
+  slopes?: Record<string, number | null | undefined>;
+  lineMode?: LineMode;
 }): BuyTrial[] {
   const { holdings, alerts } = input;
   const line = zLabel(input.targetZ ?? OUTLOOK_RULES.upZ);
@@ -389,8 +422,10 @@ export function buyTrials(input: {
   const symbols = [...OUTLOOK_RULES.indexes, ...[...held.keys()].filter((s) => !(OUTLOOK_RULES.indexes as readonly string[]).includes(s)).sort()];
   const rows: BuyTrial[] = [];
   for (const symbol of symbols) {
-    const geometry = channelGeometry(alerts[symbol], input.targetZ);
-    if (!geometry) continue;
+    const today = channelGeometry(alerts[symbol], input.targetZ);
+    if (!today) continue;
+    const lines = linesAt(today, { mode: input.lineMode, slopePct: input.slopes?.[symbol], targetZ: input.targetZ ?? OUTLOOK_RULES.upZ });
+    const geometry = { ...today, plusOne: lines.up.plusOne, lower: lines.down.lower };
     const mine = held.get(symbol);
     const fromHolding = input.amountMode !== 'fixed' && Boolean(mine && mine.value > 0);
     const amount = fromHolding ? mine!.value : fixed;
@@ -495,11 +530,14 @@ export function geometryFromBar(bar: { date: string; close: number; ma200?: numb
   return { close: bar.close, z: (bar.close - mid) / sigma, mid, sigma, lower: mid - 1.5 * sigma, plusOne: mid + OUTLOOK_RULES.upZ * sigma, asOf: bar.date };
 }
 
-export function lineTrial(geometry: ChannelGeometry, input: { amount: number; upZ: number; downZ: number; spot?: number }): LineTrial {
+export function lineTrial(geometry: ChannelGeometry, input: { amount: number; upZ: number; downZ: number; spot?: number; lineMode?: LineMode; slopePct?: number | null }): LineTrial {
   const spot = isPositive(input.spot) ? input.spot : geometry.close;
   const z = (spot - geometry.mid) / geometry.sigma;
-  const upPrice = geometry.mid + input.upZ * geometry.sigma;
-  const downPrice = Math.max(0.01, geometry.mid + input.downZ * geometry.sigma);
+  const slope = input.lineMode === 'slope';
+  const upAt = slope ? driftGeometry(geometry, input.slopePct, yearsToReach(z, input.upZ), input.upZ) : geometry;
+  const downAt = slope ? driftGeometry(geometry, input.slopePct, OUTLOOK_RULES.optionHorizonYears) : geometry;
+  const upPrice = upAt.mid + input.upZ * upAt.sigma;
+  const downPrice = Math.max(0.01, downAt.mid + input.downZ * downAt.sigma);
   const upPct = spot < upPrice ? (upPrice / spot - 1) * 100 : 0;
   const downPct = spot > downPrice ? (downPrice / spot - 1) * 100 : 0;
   const upPnl = input.amount * upPct / 100;
