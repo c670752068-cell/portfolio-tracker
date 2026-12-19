@@ -67,6 +67,16 @@ describe('DecisionWorkspace', () => {
     expect(html.indexOf('股票与指数估值')).toBeGreaterThan(html.indexOf('股票与指数斜率曲线'));
   });
 
+  it('收盘审查还没回来时，没数据的标的显示「读取中」而不是「数据不足」', () => {
+    const snapshot = structuredClone(quantAnalysisFixture) as unknown as QuantAnalysisSnapshot;
+    snapshot.growth_watchlist = { active_symbols: ['NVDA'], unresolved: [] };
+    for (const item of Object.values(snapshot.symbols)) if (item.ma_slope?.dashboard) item.ma_slope.dashboard.channel_alert = null;
+    const html = renderToStaticMarkup(<DecisionWorkspace snapshot={snapshot} />);
+    const row = html.match(/<button[^>]*data-symbol="NVDA"[\s\S]*?<\/button>/)?.[0] ?? '';
+    expect(row).toContain('读取中');
+    expect(row).not.toContain('数据不足');
+  });
+
   it('keeps the complete indicator table and a direct answer panel without explanatory accordions', () => {
     const snapshot = structuredClone(quantAnalysisFixture) as unknown as QuantAnalysisSnapshot;
     snapshot.growth_watchlist = { active_symbols: ['NVDA'], unresolved: [] };

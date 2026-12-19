@@ -22,11 +22,13 @@ interface Props {
   onModeChange: (mode: 'closed' | 'preview') => void;
   onReturnToList: () => void;
   closed: DecisionQuote;
+  /** 收盘审查还在读：没数据时显示「读取中」，不显示「数据不足」 */
+  loading?: boolean;
   preview: DecisionQuote | null;
 }
 
 /** Presentation only: preview quotes never replace the existing formal verdict. */
-export function DecisionAnswerPanel({ symbol, name, held, action, mode, onModeChange, onReturnToList, closed, preview }: Props) {
+export function DecisionAnswerPanel({ symbol, name, held, action, mode, onModeChange, onReturnToList, closed, preview, loading = false }: Props) {
   const quote = mode === 'preview' ? preview : closed;
   const state = zObservationSignal(quote?.z);
   const sessionName = mode === 'preview' && quote?.session ? SESSION_NAMES[quote.session] : null;
@@ -48,7 +50,7 @@ export function DecisionAnswerPanel({ symbol, name, held, action, mode, onModeCh
         <div className="decision-quote-stamp"><time>{quote.date ?? '日期待更新'}</time><span className={mode === 'preview' ? 'is-preview' : ''}>{sessionName ? `${sessionName}估算` : mode === 'preview' ? '未收盘确认' : '完整收盘'}</span></div>
         <div className="decision-quote-price"><span>{sessionName ? `${sessionName}价` : mode === 'preview' ? '盘中价' : '收盘价'}</span><strong>{number(quote.close, '$')}</strong></div>
         <dl className="decision-quote-metrics">
-          <div><dt>Z-Score</dt><dd className={`quote-z signal-${state}`}>{number(quote.z, '', true)}</dd><span className={`signal-badge signal-${state}`} title={OBSERVATION_RANGES[state]}>{OBSERVATION_LABELS[state]}</span></div>
+          <div><dt>Z-Score</dt><dd className={`quote-z signal-${state}`}>{number(quote.z, '', true)}</dd><span className={`signal-badge signal-${state}`} title={OBSERVATION_RANGES[state]}>{state === 'insufficient' && loading ? '读取中' : OBSERVATION_LABELS[state]}</span></div>
           <div><dt>200DMA 年化斜率</dt><dd className={quote.annualSlope != null && quote.annualSlope < 0 ? 'is-negative' : ''}>{number(quote.annualSlope, '', true, '%')}</dd><small>{quote.slopeDate && quote.slopeDate !== quote.date ? quote.slopeDate : '20日回看'}</small></div>
         </dl>
       </> : <p className="decision-quote-empty" role="status">暂无盘中数据</p>}

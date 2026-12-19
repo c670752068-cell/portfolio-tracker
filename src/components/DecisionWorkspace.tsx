@@ -14,7 +14,7 @@ import { currentBreakout, breakoutLabel } from '../breakoutSignals';
 import { pePosition, smaIndicators } from '../decisionIndicators';
 import { useDecisionTechnicals } from '../useDecisionTechnicals';
 import { PePositionView, SmaPositionView } from './DecisionIndicatorViews';
-import { decisionAction } from '../decisionAction';
+import { decisionAction, type DecisionAction } from '../decisionAction';
 import { applyChannelEntryGate, isFundSymbol, isLeveragedFund, type EntryPositionCap } from '../channelEntryGate';
 import type { SmartMoneyBlock } from '../fedWatch';
 import { applyTqqqGate, useTqqqGate } from '../tqqqGate';
@@ -66,6 +66,8 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
   const [supplementalSlopes, setSupplementalSlopes] = useState<Record<string, { value: number; asOf: string; source: string }>>({});
   const [review, setReview] = useState<QuantChannelReviewSnapshot>(() => ({ review_time: '16:20', timezone: 'America/New_York', review_date: null, updated_at: null, symbols: Object.fromEntries(Object.entries(snapshot.symbols).flatMap(([symbol, item]) => item.ma_slope?.dashboard?.channel_alert ? [[symbol, item.ma_slope.dashboard.channel_alert]] : [])) }));
   const [reviewError, setReviewError] = useState('');
+  // 收盘审查第一次还没回来（服务器要几秒）：没数据的标的显示「读取中」，不显示「数据不足」
+  const [reviewLoading, setReviewLoading] = useState(true);
   const [liveQuote, setLiveQuote] = useState<{ symbol: string; quote: PreviewQuote | null } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   useEffect(() => {
@@ -100,8 +102,8 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
   useEffect(() => {
     const controller = new AbortController();
     void fetchChannelReview(getServerChannelAlertsUrl() || '/api/portfolio/channel-alerts', controller.signal)
-      .then((next) => { if (controller.signal.aborted) return; ingest(next.symbols); setReview((current) => ({ ...next, symbols: Object.fromEntries([...new Set([...Object.keys(next.symbols), ...Object.keys(current.symbols)])].map((symbol) => { const previous = current.symbols[symbol]; const incoming = next.symbols[symbol]; return [symbol, previous?.as_of && previous.as_of > (incoming?.as_of ?? '') ? previous : incoming ?? previous]; })) })); setReviewError(''); })
-      .catch(() => { if (!controller.signal.aborted) setReviewError('收盘审查暂不可用，已展示的数据可能较旧。'); });
+      .then((next) => { if (controller.signal.aborted) return; ingest(next.symbols); setReviewLoading(false); setReview((current) => ({ ...next, symbols: Object.fromEntries([...new Set([...Object.keys(next.symbols), ...Object.keys(current.symbols)])].map((symbol) => { const previous = current.symbols[symbol]; const incoming = next.symbols[symbol]; return [symbol, previous?.as_of && previous.as_of > (incoming?.as_of ?? '') ? previous : incoming ?? previous]; })) })); setReviewError(''); })
+      .catch(() => { if (!controller.signal.aborted) { setReviewLoading(false); setReviewError('收盘审查暂不可用，已展示的数据可能较旧。'); } });
     return () => controller.abort();
   }, [snapshot.generated_at, refreshKey, ingest]);
   // 夜盘、盘前、盘后没有未收盘那根日线，盘中预览按选中股票的现价估算；跟着每分钟的刷新一起拉
@@ -168,8 +170,13 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
     applyTqqqGate(decisionAction(snapshot, symbol, held.has(symbol), sma, now), symbol, tqqqGate, tqqqLimitNote),
     { symbol, held: held.has(symbol), fund: isFundSymbol(symbol, holdings), alert: review.symbols[symbol], vix: tqqqGate?.vix?.close ?? null, position: positionCap, fedBlock, leveraged: isLeveragedFund(symbol, holdings) },
   );
-  const actions = Object.fromEntries(symbols.map(symbol => [symbol, actionFor(symbol, indicators[symbol]?.sma)]));
-  const selectedAction = actions[selected] ?? actionFor(selected, selectedSma);
+  const waiting = (symbol: string) => reviewLoading && !review.symbols[symbol];
+  const LOADING_ACTION: DecisionAction = { kind: 'wait', label: '读取中', reason: '正在读取收盘审查数据，稍等几秒', next: '稍等几秒', detail: '正在读取收盘审查数据，稍等几秒' };
+  // 「待核查」（快照旧了、数据矛盾）照旧显示，不能被「读取中」盖掉
+  const loadingOr = (symbol: string, action: DecisionAction) => waiting(symbol) && action.kind !== 'review' ? LOADING_ACTION : action;
+  const actions = Object.fromEntries(symbols.map(symbol => [symbol, loadingOr(symbol, actionFor(symbol, indicators[symbol]?.sma))]));
+  const selectedAction = actions[selected] ?? loadingOr(selected, actionFor(selected, selectedSma));
+  const stateLabel = (symbol: string, state: keyof typeof OBSERVATION_LABELS) => state === 'insufficient' && waiting(symbol) ? '读取中' : OBSERVATION_LABELS[state];
   const row = getRow(selected);
   const selectedDashboard = dashboard?.symbol === selected ? dashboard : null;
   const points = selectedDashboard?.dashboard.series ?? [];
@@ -221,7 +228,7 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
       <div className="decision-toolbar-current">
         <strong>{selected}</strong>
         <small>{name(selected)}</small>
-        <span className={`signal-badge signal-${row.state}`}>{OBSERVATION_LABELS[row.state]}</span>
+        <span className={`signal-badge signal-${row.state}`}>{stateLabel(selected, row.state)}</span>
         <span className={`decision-toolbar-z ${row.z != null && row.z < 0 ? 'is-negative-z' : row.z != null && row.z > 0 ? 'is-positive-z' : ''}`}>Z {signed(row.z)}</span>
         <span className="decision-toolbar-slope">斜率 {pct(row.slope, true)}</span>
         <span className={`decision-toolbar-action is-${selectedAction.kind}`}>{selectedAction.label}</span>
@@ -269,12 +276,12 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
           <div className="decision-rows" aria-label="股票决策列表">
             {displayedRows.map((item) => <button key={item.symbol} className={`decision-row ${item.symbol === selected ? 'is-selected' : ''} ${highlighted.includes(item.symbol) ? 'is-new-entry' : ''}`} aria-pressed={item.symbol === selected} onClick={() => { setSelected(item.symbol); setMode('closed'); markRead(inbox.unread.filter(e => e.symbol === item.symbol).map(e => e.id)); revealMobileDetail(); }} data-symbol={item.symbol} data-channel-state={item.state} data-action={actions[item.symbol].kind}>
               <span className="decision-stock"><strong>{item.symbol}</strong><small>{name(item.symbol)}</small>{held.has(item.symbol) && <em className="held-tag">已持仓</em>}</span>
-              <span className={`signal-badge signal-${item.state}`} title={OBSERVATION_RANGES[item.state]}>{OBSERVATION_LABELS[item.state]}{inbox.unread.some(e => e.symbol === item.symbol) && <small className="signal-new-label">新入</small>}</span>
+              <span className={`signal-badge signal-${item.state}`} title={OBSERVATION_RANGES[item.state]}>{stateLabel(item.symbol, item.state)}{inbox.unread.some(e => e.symbol === item.symbol) && <small className="signal-new-label">新入</small>}</span>
               <span className="decision-depth"><small className="mobile-metric-label">回撤</small><DrawdownValue value={item.decision.currentDrawdownPct} />{item.decision.priceLabel !== item.symbol && <small>依据 {item.decision.priceLabel}</small>}</span>
               <span className={`decision-slope ${item.slope != null && item.slope < 0 ? 'is-negative' : ''}`}><small className="mobile-metric-label">年化斜率</small><strong>{pct(item.slope, true)}</strong><small>{item.slopeAsOf ?? '待更新'}</small></span>
               <span className="decision-sma-cell"><small className="mobile-metric-label">SMA · 8日回看</small><SmaPositionView compact value={indicators[item.symbol].sma} error={technicals[item.symbol]?.error} /></span>
               <span className="decision-pe-cell"><small className="mobile-metric-label">PE 历史位置</small><PePositionView compact value={indicators[item.symbol].pe} />{indicators[item.symbol].pe.basis !== item.symbol && <small>参考 {indicators[item.symbol].pe.basis}</small>}</span>
-              <span className={`decision-z ${item.z != null ? item.z < 0 ? 'is-negative-z' : item.z > 0 ? 'is-positive-z' : '' : ''}`}><small className="mobile-metric-label">Z-Score</small><strong>{signed(item.z)}</strong><small>{item.asOf ?? '待审查'}</small></span>
+              <span className={`decision-z ${item.z != null ? item.z < 0 ? 'is-negative-z' : item.z > 0 ? 'is-positive-z' : '' : ''}`}><small className="mobile-metric-label">Z-Score</small><strong>{signed(item.z)}</strong><small>{item.asOf ?? (waiting(item.symbol) ? '读取中' : '待审查')}</small></span>
               {currentBreakout(review, item.symbol) && <span className="decision-breakout-row">{breakoutLabel(currentBreakout(review, item.symbol)!.direction)} · 连续{currentBreakout(review, item.symbol)!.sessions}个同号交易日后穿越零轴</span>}
             </button>)}
           </div>
@@ -282,7 +289,7 @@ export function DecisionWorkspace({ snapshot, holdings = EMPTY_HOLDINGS, loading
           <footer className="decision-list-footer"><span>已显示 {expanded ? visible.length : Math.min(8, visible.length)} / {visible.length}</span>{visible.length > 8 && <button onClick={() => setExpanded(!expanded)}>{expanded ? '收起列表 ⌃' : '展开全部 ⌄'}</button>}<span>绿色＝接近或击穿通道下沿 · 红色＝接近或突破通道上沿 · 灰色＝通道中间 · 不等于买卖指令</span></footer>
         </div>
       </div>
-      <DecisionAnswerPanel key={selected} symbol={selected} name={name(selected)} held={held.has(selected)} action={selectedAction}
+      <DecisionAnswerPanel key={selected} loading={waiting(selected)} symbol={selected} name={name(selected)} held={held.has(selected)} action={selectedAction}
         mode={mode} onModeChange={setMode}
         onReturnToList={() => document.querySelector(`.decision-row[data-symbol="${selected}"]`)?.scrollIntoView({ block: 'center' })}
         closed={{ date: row.asOf, close: review.symbols[selected]?.close ?? null, z: row.z, annualSlope: row.slope ?? fallbackSlope, slopeDate: row.slope != null ? row.slopeAsOf : closedPoint?.date ?? null }}
